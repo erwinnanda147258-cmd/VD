@@ -237,6 +237,11 @@ do
         if not btn or not btn.Parent then return false end
         local fired = false
         if typeof(firesignal) == "function" then
+            -- Mobile Roblox buttons sering memakai MouseButton1Down / Activated / MouseButton1Click
+            if btn.MouseButton1Down then
+                local ok = pcall(firesignal, btn.MouseButton1Down)
+                if ok then fired = true end
+            end
             if btn.Activated then
                 local ok = pcall(firesignal, btn.Activated)
                 if ok then fired = true end
@@ -245,17 +250,24 @@ do
                 local ok = pcall(firesignal, btn.MouseButton1Click)
                 if ok then fired = true end
             end
+            if btn.MouseButton1Up then
+                pcall(firesignal, btn.MouseButton1Up)
+            end
         end
-        if not fired and VirtualInputManager then
+        if VirtualInputManager then
             pcall(function()
+                local guiSvc = game:GetService("GuiService")
+                local inset = guiSvc and guiSvc:GetGuiInset() or Vector2.new(0, 36)
                 local pos = btn.AbsolutePosition
                 local sz = btn.AbsoluteSize
-                local cx = pos.X + sz.X * 0.5
-                local cy = pos.Y + sz.Y * 0.5 + 36
-                VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
-                task.wait(0.02)
-                VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
-                fired = true
+                if sz.X > 2 and sz.Y > 2 then
+                    local cx = pos.X + sz.X * 0.5 + inset.X
+                    local cy = pos.Y + sz.Y * 0.5 + inset.Y
+                    VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+                    task.wait(0.025)
+                    VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+                    fired = true
+                end
             end)
         end
         return fired
@@ -526,31 +538,40 @@ do
     end
 
     local function EnsureEspEntry(inst, kind, part, color)
+        -- PENTING: Roblox punya batas global MAKSIMAL 31 Highlight!
+        -- Jadi Highlight HANYA dipakai untuk KILLER, SURV, dan GEN (maks ~13 total -> 100% selalu tembus pandang!).
+        -- Untuk PALLET, WINDOW, HOOK, dan GATE cukup BillboardGui agar slot Highlight tidak pernah habis!
+        local useHighlight = (kind == "KILLER" or kind == "SURV" or kind == "GEN")
         local entry = VD.ESP.Entries[inst]
-        if entry and entry.hl and entry.hl.Parent and entry.bb and entry.bb.Parent then
+        if entry and entry.bb and entry.bb.Parent and (not useHighlight or (entry.hl and entry.hl.Parent)) then
             entry.kind = kind
             entry.part = part
-            entry.hl.FillColor = color
-            entry.hl.OutlineColor = color
+            if entry.hl then
+                entry.hl.FillColor = color
+                entry.hl.OutlineColor = color
+            end
             entry.lbl.TextColor3 = color
             return entry
         end
         RemoveEspEntry(inst)
 
-        local hl = Instance.new("Highlight")
-        hl.Name = "VD_HL_" .. kind
-        hl.Adornee = inst
-        hl.FillColor = color
-        hl.OutlineColor = color
-        hl.FillTransparency = (kind == "KILLER" or kind == "SURV") and 0.62 or 0.72
-        hl.OutlineTransparency = 0.08
-        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-        hl.Parent = espFolder
+        local hl = nil
+        if useHighlight then
+            hl = Instance.new("Highlight")
+            hl.Name = "VD_HL_" .. kind
+            hl.Adornee = inst
+            hl.FillColor = color
+            hl.OutlineColor = color
+            hl.FillTransparency = (kind == "KILLER" or kind == "SURV") and 0.58 or 0.72
+            hl.OutlineTransparency = 0.05
+            hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            hl.Parent = espFolder
+        end
 
         local bb = Instance.new("BillboardGui")
         bb.Name = "VD_BB_" .. kind
         bb.Adornee = part
-        bb.Size = UDim2.new(0, 140, 0, 28)
+        bb.Size = UDim2.new(0, 145, 0, 28)
         bb.StudsOffset = Vector3.new(0, (kind == "KILLER" or kind == "SURV") and 3.4 or 2.2, 0)
         bb.AlwaysOnTop = true
         bb.Parent = espFolder
@@ -559,10 +580,10 @@ do
         lbl.Size = UDim2.new(1, 0, 1, 0)
         lbl.BackgroundTransparency = 1
         lbl.Font = Enum.Font.GothamBold
-        lbl.TextSize = 11
+        lbl.TextSize = (kind == "KILLER" or kind == "SURV") and 12 or 10
         lbl.TextColor3 = color
         lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
-        lbl.TextStrokeTransparency = 0.25
+        lbl.TextStrokeTransparency = 0.2
         lbl.Text = kind
         lbl.Parent = bb
 
@@ -1109,6 +1130,61 @@ do
         local lastScanAt = 0
         local prevRot = nil
         local rotDir = 1 -- +1 = searah jarum jam, -1 = berlawanan
+        local motionCache = setmetatable({}, { __mode = "k" }) -- deteksi jarum otomatis dari gerak Rotation/X tanpa tebak nama!
+
+        local function DetectMovingNeedleInCheck(chk, pg)
+            if not chk or not IsGuiActuallyVisible(chk, pg) then return nil, nil end
+            local movingRot, movingBar = nil, nil
+            for _, d in ipairs(chk:GetDescendants()) do
+                if d:IsA("GuiObject") and d.Visible and IsGuiActuallyVisible(d, pg) then
+                    local curR = d.Rotation
+                    local curX = d.AbsolutePosition.X
+                    local prev = motionCache[d]
+                    if prev then
+                        if math.abs(curR - prev.r) > 0.25 and math.abs(curR - prev.r) < 60 then
+                            movingRot = d
+                        elseif math.abs(curX - prev.x) > 0.6 and math.abs(curX - prev.x) < 80 then
+                            movingBar = d
+                        end
+                    end
+                    motionCache[d] = { r = curR, x = curX }
+                end
+            end
+            if movingRot then return movingRot, "ROT" end
+            if movingBar then return movingBar, "BAR" end
+            return nil, nil
+        end
+
+        local function PickWhiteZoneInCheck(chk, needle, pg)
+            local bestNamed, bestWhite = nil, nil
+            local bestWhiteArea = 1e9
+            for _, d in ipairs(chk:GetDescendants()) do
+                if d ~= needle and d:IsA("GuiObject") and d.Visible and IsGuiActuallyVisible(d, pg) then
+                    local cn = string.lower(d.Name or "")
+                    local col = GetElementColor(d)
+                    if string.find(cn, "great", 1, true) or string.find(cn, "white", 1, true)
+                        or string.find(cn, "perfect", 1, true) or string.find(cn, "bonus", 1, true)
+                        or string.find(cn, "gold", 1, true) then
+                        bestNamed = d
+                        break
+                    end
+                    if col and IsWhiteGreatColor(col)
+                        and not string.find(cn, "bg", 1, true)
+                        and not string.find(cn, "back", 1, true)
+                        and not string.find(cn, "ring", 1, true)
+                        and not string.find(cn, "circle", 1, true)
+                        and not string.find(cn, "key", 1, true)
+                        and not d:IsA("TextLabel") then
+                        local area = d.AbsoluteSize.X * d.AbsoluteSize.Y
+                        if area > 4 and area < bestWhiteArea then
+                            bestWhiteArea = area
+                            bestWhite = d
+                        end
+                    end
+                end
+            end
+            return bestNamed or bestWhite
+        end
 
         VD.Track(RunService.RenderStepped:Connect(function()
             if VD.Destroyed or not CONFIG.AUTO_SKILLCHECK then return end
@@ -1125,24 +1201,44 @@ do
             local zone = VD.SkillCheck.WhiteZoneObj
             local container = VD.SkillCheck.ActiveGui
 
-            -- Validasi objek skillcheck yang sedang aktif; jika tidak ada, pindai tiap 0.12 dtk
+            -- Validasi objek skillcheck yang sedang aktif
             if not (needle and needle.Parent and zone and zone.Parent
                 and IsGuiActuallyVisible(needle, pg) and IsGuiActuallyVisible(zone, pg)) then
                 VD.SkillCheck.NeedleObj = nil
                 VD.SkillCheck.WhiteZoneObj = nil
                 VD.SkillCheck.ActiveGui = nil
                 prevRot = nil
-                if (now - lastScanAt) < 0.12 then return end
-                lastScanAt = now
-                local c, n, z, m = FindActiveSkillCheck(pg)
-                if n and z then
-                    VD.SkillCheck.ActiveGui = c
-                    VD.SkillCheck.NeedleObj = n
-                    VD.SkillCheck.WhiteZoneObj = z
-                    VD.SkillCheck.Mode = m
-                    needle, zone, container = n, z, c
-                else
-                    return
+
+                -- Deteksi GERAK jarum langsung di SkillCheckPromptGui.Check (bekerja 100% apapun nama child-nya!)
+                local scGui = pg:FindFirstChild("SkillCheckPromptGui") or pg:FindFirstChild("SkillCheckPromptGui-con")
+                local chk = scGui and scGui.Enabled and (scGui:FindFirstChild("Check") or scGui)
+                if chk and IsGuiActuallyVisible(chk, pg) then
+                    local movNeedle, movMode = DetectMovingNeedleInCheck(chk, pg)
+                    if movNeedle then
+                        local wZone = PickWhiteZoneInCheck(chk, movNeedle, pg)
+                        if wZone then
+                            VD.SkillCheck.ActiveGui = chk
+                            VD.SkillCheck.NeedleObj = movNeedle
+                            VD.SkillCheck.WhiteZoneObj = wZone
+                            VD.SkillCheck.Mode = movMode
+                            needle, zone, container = movNeedle, wZone, chk
+                        end
+                    end
+                end
+
+                if not (needle and zone) then
+                    if (now - lastScanAt) < 0.12 then return end
+                    lastScanAt = now
+                    local c, n, z, m = FindActiveSkillCheck(pg)
+                    if n and z then
+                        VD.SkillCheck.ActiveGui = c
+                        VD.SkillCheck.NeedleObj = n
+                        VD.SkillCheck.WhiteZoneObj = z
+                        VD.SkillCheck.Mode = m
+                        needle, zone, container = n, z, c
+                    else
+                        return
+                    end
                 end
             end
 
@@ -1214,7 +1310,7 @@ do
             if VD.GetEffectiveRole() == "MYERS" then return end
             local anim = track and track.Animation
             local aname = string.lower((track and track.Name or "") .. " " .. (anim and anim.Name or ""))
-            local isVaultAnim = string.find(aname, "vault", 1, true)
+            local isNamedVault = string.find(aname, "vault", 1, true)
                 or string.find(aname, "window", 1, true)
                 or string.find(aname, "pallet", 1, true)
                 or string.find(aname, "climb", 1, true)
@@ -1222,7 +1318,21 @@ do
                 or string.find(aname, "hop", 1, true)
                 or string.find(aname, "slow", 1, true)
 
-            if isVaultAnim then
+            -- Jangan hanya bergantung pada nama animasi! Di Roblox, animasi vault sering bernama "Animation"
+            -- dengan Priority = Action saat karakter berada <= 10 stud dari Window/Pallet!
+            local isActionNearVault = false
+            if not isNamedVault and track then
+                local prio = track.Priority
+                if prio == Enum.AnimationPriority.Action or prio == Enum.AnimationPriority.Action2
+                    or prio == Enum.AnimationPriority.Action3 or prio == Enum.AnimationPriority.Action4 then
+                    local _, _, myRoot = VD.GetLocalRoot()
+                    if myRoot and FindNearestVaultObject(myRoot, 10.0) ~= nil then
+                        isActionNearVault = true
+                    end
+                end
+            end
+
+            if isNamedVault or isActionNearVault then
                 local mult = math.clamp(tonumber(CONFIG.VAULT_SPEED_MULT) or 1.38, 1.05, 1.85)
                 pcall(function()
                     track:AdjustSpeed(mult)
@@ -1237,8 +1347,27 @@ do
         end))
     end
 
+    local function AssistFastVaultAlignment()
+        if VD.Destroyed or not CONFIG.ANTI_SLOW_VAULT then return end
+        if VD.GetEffectiveRole() == "MYERS" then return end
+        local char, hum, root = VD.GetLocalRoot()
+        if not char or not hum or not root then return end
+        local vaultItem = FindNearestVaultObject(root, 10.5)
+        if not vaultItem or not vaultItem.part then return end
+
+        pcall(function()
+            local targetPos = Vector3.new(vaultItem.part.Position.X, root.Position.Y, vaultItem.part.Position.Z)
+            local dir = targetPos - root.Position
+            if dir.Magnitude > 0.5 then
+                root.CFrame = CFrame.lookAt(root.Position, targetPos)
+            end
+            if not UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
+                VD.SendKey(Enum.KeyCode.LeftShift, 0.14)
+            end
+        end)
+    end
+
     function VD.StartAntiSlowVault()
-        -- 1. Hook animasi karakter lokal & saat respawn
         local lp = Players.LocalPlayer
         if lp then
             if lp.Character then
@@ -1250,30 +1379,32 @@ do
                     HookLocalVaultAnimator(ch)
                 end
             end))
-        end
 
-        -- 2. Saat menekan Space / Vault dekat Jendela atau Pallet -> pastikan momentum lari + arah lurus (hindari slow vault!)
-        VD.Track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
-            if VD.Destroyed or not CONFIG.ANTI_SLOW_VAULT then return end
-            if VD.GetEffectiveRole() == "MYERS" then return end
-            if input.KeyCode ~= Enum.KeyCode.Space and input.KeyCode ~= Enum.KeyCode.E then return end
-
-            local char, hum, root = VD.GetLocalRoot()
-            if not char or not hum or not root then return end
-            local vaultItem = FindNearestVaultObject(root, 10.5)
-            if not vaultItem or not vaultItem.part then return end
-
-            -- Luruskan arah karakter menghadap Jendela/Pallet & beri dorongan sprint halus agar terhitung Fast Vault
-            pcall(function()
-                local targetPos = Vector3.new(vaultItem.part.Position.X, root.Position.Y, vaultItem.part.Position.Z)
-                local dir = targetPos - root.Position
-                if dir.Magnitude > 0.5 then
-                    root.CFrame = CFrame.lookAt(root.Position, targetPos)
-                end
-                if not UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
-                    VD.SendKey(Enum.KeyCode.LeftShift, 0.14)
+            -- Hook tombol "action" Mobile di Survivor-mob.Controls agar Anti-Slow Vault jalan di HP!
+            task.spawn(function()
+                local hookedAction = setmetatable({}, { __mode = "k" })
+                while not VD.Destroyed do
+                    local pg = lp:FindFirstChild("PlayerGui")
+                    local sm = pg and pg:FindFirstChild("Survivor-mob")
+                    local ctrl = sm and sm:FindFirstChild("Controls")
+                    if ctrl then
+                        local act = ctrl:FindFirstChild("action", true)
+                        local actBtn = act and ((act:IsA("GuiButton") and act) or act:FindFirstChildWhichIsA("GuiButton", true))
+                        if actBtn and not hookedAction[actBtn] then
+                            hookedAction[actBtn] = true
+                            VD.Track(actBtn.MouseButton1Down:Connect(AssistFastVaultAlignment))
+                        end
+                    end
+                    task.wait(2.5)
                 end
             end)
+        end
+
+        -- PC: Space / E dekat Jendela atau Pallet
+        VD.Track(UserInputService.InputBegan:Connect(function(input)
+            if input.KeyCode == Enum.KeyCode.Space or input.KeyCode == Enum.KeyCode.E then
+                AssistFastVaultAlignment()
+            end
         end))
     end
 
@@ -1387,6 +1518,15 @@ do
         return true
     end
 
+    VD.Actions.TestParryDagger = function()
+        VD.Parry.LastParryAt = 0
+        local ok = TriggerParryDagger("manual test")
+        if not ok then
+            VD.SetStatus("Dagger tidak terdeteksi (pastikan bawa Parrying Dagger)", COLORS.DANGER_TEXT)
+        end
+        return ok
+    end
+
     local function IsKillerThreateningMe(killerChar, maxRange)
         local _, myHum, myRoot = VD.GetLocalRoot()
         if not myRoot or not myHum or myHum.Health <= 0 or not killerChar then return false end
@@ -1407,7 +1547,7 @@ do
 
     local function HookKillerCombatSignals(killerChar)
         if not killerChar then return end
-        -- Layer 1: Hook animasi serangan Killer
+        -- Layer 1: Hook animasi serangan Killer (deteksi Priority Action/Action2/3/4 -> bekerja walau animasi bernama "Animation"!)
         local kHum = killerChar:FindFirstChildOfClass("Humanoid")
         local kAnim = kHum and kHum:FindFirstChildOfClass("Animator")
         if kAnim and not VD.Parry.HookedAnimators[kAnim] then
@@ -1415,27 +1555,36 @@ do
             VD.Track(kAnim.AnimationPlayed:Connect(function(track)
                 if VD.Destroyed or not CONFIG.AUTO_PARRY_DAGGER then return end
                 if VD.GetEffectiveRole() == "MYERS" then return end
+                local prio = track and track.Priority
+                local isActionPrio = (prio == Enum.AnimationPriority.Action
+                    or prio == Enum.AnimationPriority.Action2
+                    or prio == Enum.AnimationPriority.Action3
+                    or prio == Enum.AnimationPriority.Action4)
                 local anim = track and track.Animation
                 local aname = string.lower((track and track.Name or "") .. " " .. (anim and anim.Name or ""))
-                if string.find(aname, "attack", 1, true) or string.find(aname, "swing", 1, true)
+                local isNamedAtk = string.find(aname, "attack", 1, true) or string.find(aname, "swing", 1, true)
                     or string.find(aname, "slash", 1, true) or string.find(aname, "lunge", 1, true)
                     or string.find(aname, "stab", 1, true) or string.find(aname, "hit", 1, true)
-                    or string.find(aname, "strike", 1, true) or string.find(aname, "m1", 1, true) then
+                    or string.find(aname, "strike", 1, true) or string.find(aname, "m1", 1, true)
+                -- Abaikan animasi stun/vault/pickup jika namanya jelas
+                local isIgnore = string.find(aname, "stun", 1, true) or string.find(aname, "vault", 1, true)
+                    or string.find(aname, "break", 1, true) or string.find(aname, "pick", 1, true)
+                if (isNamedAtk or (isActionPrio and not isIgnore)) then
                     if IsKillerThreateningMe(killerChar, CONFIG.PARRY_RANGE) then
-                        TriggerParryDagger("anim")
+                        TriggerParryDagger(isNamedAtk and "anim" or "action")
                     end
                 end
             end))
         end
 
-        -- Layer 2: Hook suara ayunan senjata Killer
+        -- Layer 2: Hook suara ayunan senjata Killer (termasuk suara baru yang di-spawn saat mukul!)
         local function HookSound(snd)
             if not snd or not snd:IsA("Sound") or VD.Parry.HookedSounds[snd] then return end
             local sn = string.lower(snd.Name or "")
             if string.find(sn, "swing", 1, true) or string.find(sn, "slash", 1, true)
                 or string.find(sn, "whoosh", 1, true) or string.find(sn, "attack", 1, true)
                 or string.find(sn, "stab", 1, true) or string.find(sn, "knife", 1, true)
-                or string.find(sn, "lunge", 1, true) then
+                or string.find(sn, "lunge", 1, true) or string.find(sn, "hit", 1, true) then
                 VD.Parry.HookedSounds[snd] = true
                 VD.Track(snd.Played:Connect(function()
                     if VD.Destroyed or not CONFIG.AUTO_PARRY_DAGGER then return end
@@ -1448,6 +1597,22 @@ do
         end
         for _, d in ipairs(killerChar:GetDescendants()) do
             if d:IsA("Sound") then HookSound(d) end
+        end
+        if not VD.Parry.HookedSounds[killerChar] then
+            VD.Parry.HookedSounds[killerChar] = true
+            VD.Track(killerChar.DescendantAdded:Connect(function(d)
+                if d:IsA("Sound") then
+                    HookSound(d)
+                    if d.IsPlaying and CONFIG.AUTO_PARRY_DAGGER and VD.GetEffectiveRole() ~= "MYERS"
+                        and IsKillerThreateningMe(killerChar, CONFIG.PARRY_RANGE) then
+                        local sn = string.lower(d.Name or "")
+                        if string.find(sn, "swing", 1, true) or string.find(sn, "slash", 1, true)
+                            or string.find(sn, "whoosh", 1, true) or string.find(sn, "attack", 1, true) then
+                            TriggerParryDagger("sound+")
+                        end
+                    end
+                end
+            end))
         end
     end
 
@@ -1473,7 +1638,7 @@ do
                         local approachSpeed = vel:Dot(dir)
                         local facingDot = kRoot.CFrame.LookVector:Dot(dir)
                         -- Deteksi lonjakan kecepatan lunge ke arah kita
-                        if approachSpeed >= 20 and facingDot >= 0.55 then
+                        if approachSpeed >= 15.5 and facingDot >= 0.45 then
                             TriggerParryDagger("lunge")
                         end
                     end
@@ -1982,6 +2147,12 @@ do
         CONFIG.PARRY_AUTO_EQUIP = not CONFIG.PARRY_AUTO_EQUIP
     end, function()
         return CONFIG.PARRY_AUTO_EQUIP and "AKTIF" or "MATI", CONFIG.PARRY_AUTO_EQUIP
+    end)
+
+    AddActionButton("SURV", 9, "TEST PARRY DAGGER (Cek Tombol Item)", COLORS.WARN_BG, COLORS.WARN_TEXT, function()
+        if VD.Actions.TestParryDagger then
+            VD.Actions.TestParryDagger()
+        end
     end)
 
     -- // 6F. ISI TAB MYERS (KHUSUS KILLER MYERS) //
