@@ -59,9 +59,10 @@ local CONFIG = {
     ESP_SURVIVOR = true,
     ESP_GENERATOR = true,
     ESP_PALLET = true,
-    ESP_WINDOW = false,
+    ESP_WINDOW = true,
     ESP_HOOK = true,
     ESP_GATE = true,
+    ESP_SHOW_LABELS = true,
     ESP_MAX_DIST = 260,
     FULLBRIGHT = false,
     KILLER_RADAR = true,
@@ -170,7 +171,7 @@ local VD = {
         Keys = {
             "UI_SCALE", "HUD_POS_X", "HUD_POS_Y", "PC_HOTKEYS", "ROLE_MODE",
             "ESP_ENABLED", "ESP_KILLER", "ESP_SURVIVOR", "ESP_GENERATOR",
-            "ESP_PALLET", "ESP_WINDOW", "ESP_HOOK", "ESP_GATE", "ESP_MAX_DIST",
+            "ESP_PALLET", "ESP_WINDOW", "ESP_HOOK", "ESP_GATE", "ESP_SHOW_LABELS", "ESP_MAX_DIST",
             "FULLBRIGHT", "KILLER_RADAR",
             "AUTO_SKILLCHECK", "SKILLCHECK_WHITE_ONLY", "SKILLCHECK_LEAD_DEG", "SKILLCHECK_OFFSET_DEG", "SKILLCHECK_LEAD_PX",
             "ANTI_SLOW_VAULT", "VAULT_SPEED_MULT",
@@ -557,20 +558,38 @@ do
         table.clear(VD.ESP.Entries)
     end
 
-    local function EnsureEspEntry(inst, kind, part, color)
-        -- PENTING: Roblox punya batas global MAKSIMAL 31 Highlight!
-        -- Jadi Highlight HANYA dipakai untuk KILLER, SURV, dan GEN (maks ~13 total -> 100% selalu tembus pandang!).
-        -- Untuk PALLET, WINDOW, HOOK, dan GATE cukup BillboardGui agar slot Highlight tidak pernah habis!
-        local useHighlight = (kind == "KILLER" or kind == "SURV" or kind == "GEN")
+    local function EnsureEspEntry(inst, kind, part, color, wantHighlight)
+        local useHighlight = (wantHighlight == true)
+        local showLabel = (CONFIG.ESP_SHOW_LABELS ~= false)
         local entry = VD.ESP.Entries[inst]
-        if entry and entry.bb and entry.bb.Parent and (not useHighlight or (entry.hl and entry.hl.Parent)) then
+        if entry and entry.bb and entry.bb.Parent then
             entry.kind = kind
             entry.part = part
-            if entry.hl then
-                entry.hl.FillColor = color
-                entry.hl.OutlineColor = color
-            end
+            entry.bb.Enabled = showLabel
             entry.lbl.TextColor3 = color
+            if useHighlight then
+                if not (entry.hl and entry.hl.Parent) then
+                    local oldHl = inst:FindFirstChild("VD_HL_" .. kind)
+                    if oldHl then pcall(function() oldHl:Destroy() end) end
+                    local hl = Instance.new("Highlight")
+                    hl.Name = "VD_HL_" .. kind
+                    hl.Adornee = inst
+                    hl.FillColor = color
+                    hl.OutlineColor = color
+                    hl.FillTransparency = (kind == "KILLER" or kind == "SURV") and 0.55 or 0.68
+                    hl.OutlineTransparency = 0.05
+                    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                    local okHl = pcall(function() hl.Parent = inst end)
+                    if not okHl then pcall(function() hl.Parent = workspace end) end
+                    entry.hl = hl
+                else
+                    entry.hl.FillColor = color
+                    entry.hl.OutlineColor = color
+                end
+            elseif entry.hl then
+                pcall(function() entry.hl:Destroy() end)
+                entry.hl = nil
+            end
             return entry
         end
         RemoveEspEntry(inst)
@@ -586,7 +605,7 @@ do
             hl.Adornee = inst
             hl.FillColor = color
             hl.OutlineColor = color
-            hl.FillTransparency = (kind == "KILLER" or kind == "SURV") and 0.55 or 0.70
+            hl.FillTransparency = (kind == "KILLER" or kind == "SURV") and 0.55 or 0.68
             hl.OutlineTransparency = 0.05
             hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
             -- Parent langsung ke target di Workspace agar 100% dirender di Delta Mobile!
@@ -602,6 +621,7 @@ do
         bb.Size = UDim2.new(0, 155, 0, 28)
         bb.StudsOffset = Vector3.new(0, (kind == "KILLER" or kind == "SURV") and 3.4 or 2.2, 0)
         bb.AlwaysOnTop = true
+        bb.Enabled = showLabel
         -- Parent ke CoreGui (bukan gethui!) dengan fallback langsung ke part target
         if bbFolder and bbFolder.Parent then
             bb.Parent = bbFolder
@@ -837,6 +857,7 @@ do
 
                 -- 3. Pindai semua pemain (Killer & Survivor)
                 local activeInstances = {}
+                local hlBudget = 28 -- Batas aman di bawah 31 Highlight global Roblox
                 local foundKillerPlr = nil
                 local foundKillerChar = nil
                 local foundKillerDist = 9999
@@ -865,7 +886,9 @@ do
                                 if pIsKiller and CONFIG.ESP_KILLER then
                                     activeInstances[char] = true
                                     local tagColor = pIsMyers and COLORS.PURPLE or COLORS.DANGER
-                                    local e = EnsureEspEntry(char, "KILLER", root, tagColor)
+                                    local useHl = hlBudget > 0
+                                    if useHl then hlBudget -= 1 end
+                                    local e = EnsureEspEntry(char, "KILLER", root, tagColor, useHl)
                                     local kLabel = pIsMyers and "MYERS" or "KILLER"
                                     e.lbl.Text = string.format("%s [%s] • %dm", kLabel, plr.Name, dist)
                                 elseif not pIsKiller and CONFIG.ESP_SURVIVOR then
@@ -888,7 +911,9 @@ do
                                             losTag = " [TERHALANG]"
                                         end
                                     end
-                                    local e = EnsureEspEntry(char, "SURV", root, col)
+                                    local useHl = hlBudget > 0
+                                    if useHl then hlBudget -= 1 end
+                                    local e = EnsureEspEntry(char, "SURV", root, col, useHl)
                                     e.lbl.Text = string.format("%s (%d%%) • %dm%s", plr.Name, hpPct, dist, losTag)
                                 end
                             end
@@ -906,7 +931,9 @@ do
                 VD.Myers.NearestStalkDist = nearestStalkDist
 
                 -- 4. ESP Objek Map (Generator, Pallet, Window, Hook, Gate)
+                --    Urutkan berdasarkan prioritas (GEN dulu, lalu PALLET & WINDOW terdekat diberi Highlight warna 3D!)
                 if CONFIG.ESP_ENABLED and myRoot then
+                    local visibleWorld = {}
                     for _, item in ipairs(VD.ESP.WorldObjects) do
                         local inst, kind, part = item.inst, item.kind, item.part
                         if inst and inst.Parent and part and part.Parent then
@@ -917,40 +944,60 @@ do
                                 or (kind == "GATE" and CONFIG.ESP_GATE)
                             if show then
                                 local dist = math.floor((part.Position - myRoot.Position).Magnitude + 0.5)
-                                local maxD = (kind == "PALLET" or kind == "WINDOW") and math.min(CONFIG.ESP_MAX_DIST, 95) or CONFIG.ESP_MAX_DIST
+                                local maxD = (kind == "PALLET" or kind == "WINDOW") and math.min(CONFIG.ESP_MAX_DIST, 110) or CONFIG.ESP_MAX_DIST
                                 if dist <= maxD then
                                     local col = COLORS.WARN
                                     local labelText = kind .. " • " .. tostring(dist) .. "m"
+                                    local prio = 3
                                     if kind == "GEN" then
                                         local prog = ReadGeneratorProgress(inst)
                                         if prog ~= nil and prog >= 100 then
-                                            -- Generator selesai: warna hijau redup / skip agar layar bersih
                                             show = false
                                         else
                                             col = COLORS.WARN
                                             labelText = prog and string.format("GEN %d%% • %dm", prog, dist) or ("GEN • " .. tostring(dist) .. "m")
+                                            prio = 1
                                         end
                                     elseif kind == "PALLET" then
                                         col = COLORS.CYAN
                                         labelText = "PALLET • " .. tostring(dist) .. "m"
+                                        prio = 2
                                     elseif kind == "WINDOW" then
                                         col = COLORS.PURPLE
                                         labelText = "WINDOW • " .. tostring(dist) .. "m"
+                                        prio = 2
                                     elseif kind == "HOOK" then
                                         col = Color3.fromRGB(248, 113, 113)
                                         labelText = "HOOK • " .. tostring(dist) .. "m"
+                                        prio = 3
                                     elseif kind == "GATE" then
                                         col = COLORS.ACCENT
                                         labelText = "EXIT GATE • " .. tostring(dist) .. "m"
+                                        prio = 3
                                     end
                                     if show then
-                                        activeInstances[inst] = true
-                                        local e = EnsureEspEntry(inst, kind, part, col)
-                                        e.lbl.Text = labelText
+                                        table.insert(visibleWorld, {
+                                            inst = inst, kind = kind, part = part,
+                                            col = col, labelText = labelText, dist = dist, prio = prio,
+                                        })
                                     end
                                 end
                             end
                         end
+                    end
+
+                    -- Urutkan: GEN dulu, lalu PALLET & WINDOW paling dekat ke player agar selalu dapat Highlight warna 3D!
+                    table.sort(visibleWorld, function(a, b)
+                        if a.prio ~= b.prio then return a.prio < b.prio end
+                        return a.dist < b.dist
+                    end)
+
+                    for _, w in ipairs(visibleWorld) do
+                        local wantHl = (w.kind == "GEN" or w.kind == "PALLET" or w.kind == "WINDOW") and (hlBudget > 0)
+                        if wantHl then hlBudget -= 1 end
+                        activeInstances[w.inst] = true
+                        local e = EnsureEspEntry(w.inst, w.kind, w.part, w.col, wantHl)
+                        e.lbl.Text = w.labelText
                     end
                 end
 
@@ -1054,61 +1101,44 @@ do
     local function TriggerSkillCheckInput(playerGui, container)
         local triggered = false
 
-        -- 1. Prioritas Mobile: klik tombol Skill Check di SkillCheckPromptGui atau Survivor-mob.Controls
+        -- 1. PRIORITAS UTAMA MOBILE VIOLENCE DISTRICT:
+        --    Klik tombol bulat besar "action" di PlayerGui["Survivor-mob"].Controls.action!
         if playerGui then
-            local scGui = playerGui:FindFirstChild("SkillCheckPromptGui") or playerGui:FindFirstChild("SkillCheckPromptGui-con")
-            local scopes = {}
-            if container then table.insert(scopes, container) end
-            if scGui and scGui ~= container then table.insert(scopes, scGui) end
-
-            for _, scope in ipairs(scopes) do
-                if (scope:IsA("TextButton") or scope:IsA("ImageButton")) and IsGuiActuallyVisible(scope, playerGui) then
-                    if VD.ClickButton(scope) then triggered = true break end
-                end
-                for _, obj in ipairs(scope:GetDescendants()) do
-                    if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and IsGuiActuallyVisible(obj, playerGui) then
-                        if VD.ClickButton(obj) then triggered = true break end
-                    end
-                end
-                if triggered then break end
-            end
-
-            -- Cek tombol Skill Check di Survivor-mob.Controls (Mobile)
             local survMob = playerGui:FindFirstChild("Survivor-mob")
             local controls = survMob and survMob:FindFirstChild("Controls")
-            if not triggered and controls then
-                for _, obj in ipairs(controls:GetDescendants()) do
-                    if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and IsGuiActuallyVisible(obj, playerGui) then
-                        local n = string.lower(obj.Name or "")
-                        if string.find(n, "skill", 1, true) or string.find(n, "check", 1, true)
-                            or string.find(n, "space", 1, true) or string.find(n, "tap", 1, true) then
+            if controls then
+                local actBtn = controls:FindFirstChild("action") or controls:FindFirstChild("Action")
+                if actBtn and actBtn:IsA("GuiButton") and IsGuiActuallyVisible(actBtn, playerGui) then
+                    if VD.ClickButton(actBtn) then
+                        triggered = true
+                    end
+                end
+            end
+
+            -- 2. Fallback: cek GuiButton di SkillCheckPromptGui jika ada
+            if not triggered then
+                local scGui = playerGui:FindFirstChild("SkillCheckPromptGui") or playerGui:FindFirstChild("SkillCheckPromptGui-con")
+                local scopes = {}
+                if container then table.insert(scopes, container) end
+                if scGui and scGui ~= container then table.insert(scopes, scGui) end
+                for _, scope in ipairs(scopes) do
+                    if (scope:IsA("TextButton") or scope:IsA("ImageButton")) and IsGuiActuallyVisible(scope, playerGui) then
+                        if VD.ClickButton(scope) then triggered = true break end
+                    end
+                    for _, obj in ipairs(scope:GetDescendants()) do
+                        if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and IsGuiActuallyVisible(obj, playerGui) then
                             if VD.ClickButton(obj) then triggered = true break end
                         end
                     end
+                    if triggered then break end
                 end
-            end
-
-            -- Fallback Mobile: tap tepat di tengah frame Check jika bukan GuiButton
-            if not triggered and container and container:IsA("GuiObject") and VirtualInputManager then
-                pcall(function()
-                    local guiSvc = game:GetService("GuiService")
-                    local inset = guiSvc and guiSvc:GetGuiInset() or Vector2.new(0, 36)
-                    local pos = container.AbsolutePosition
-                    local sz = container.AbsoluteSize
-                    if sz.X > 4 and sz.Y > 4 then
-                        local cx = pos.X + sz.X * 0.5 + inset.X
-                        local cy = pos.Y + sz.Y * 0.5 + inset.Y
-                        VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
-                        task.wait(0.025)
-                        VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
-                        triggered = true
-                    end
-                end)
             end
         end
 
-        -- 2. Tetap kirim Spacebar sebagai backup (beberapa UI Mobile juga mendengar KeyCode.Space)
-        VD.SendKey(Enum.KeyCode.Space, 0.025)
+        -- 3. Backup Spacebar (jika firesignal tombol action belum cukup)
+        if not triggered then
+            VD.SendKey(Enum.KeyCode.Space, 0.025)
+        end
         return triggered
     end
 
@@ -1555,6 +1585,13 @@ do
     local function AssistFastVaultAlignment()
         if VD.Destroyed or not CONFIG.ANTI_SLOW_VAULT then return end
         if VD.GetEffectiveRole() == "MYERS" then return end
+        -- Jangan ganggu saat sedang Skill Check!
+        local lp = Players.LocalPlayer
+        local pg = lp and lp:FindFirstChild("PlayerGui")
+        local scGui = pg and pg:FindFirstChild("SkillCheckPromptGui")
+        local chk = scGui and scGui:FindFirstChild("Check")
+        if chk and chk:IsA("GuiObject") and chk.Visible then return end
+
         local char, hum, root = VD.GetLocalRoot()
         if not char or not hum or not root then return end
         local vaultItem = FindNearestVaultObject(root, 13.0)
@@ -2634,26 +2671,37 @@ do
         return on and "AKTIF" or "MATI", on
     end)
 
-    AddRow("ESP", 8, "Fullbright / Hapus Kabut (No Fog)", function()
+    AddRow("ESP", 8, "Tampilkan Nama / Teks ESP", function()
+        CONFIG.ESP_SHOW_LABELS = not CONFIG.ESP_SHOW_LABELS
+        for _, entry in pairs(VD.ESP.Entries) do
+            if entry.bb and entry.bb.Parent then
+                entry.bb.Enabled = CONFIG.ESP_SHOW_LABELS
+            end
+        end
+    end, function()
+        return CONFIG.ESP_SHOW_LABELS and "AKTIF" or "MATI", CONFIG.ESP_SHOW_LABELS
+    end)
+
+    AddRow("ESP", 9, "Fullbright / Hapus Kabut (No Fog)", function()
         CONFIG.FULLBRIGHT = not CONFIG.FULLBRIGHT
         VD.ApplyFullbright(CONFIG.FULLBRIGHT)
     end, function()
         return CONFIG.FULLBRIGHT and "AKTIF" or "MATI", CONFIG.FULLBRIGHT
     end)
 
-    AddRow("ESP", 9, "Radar Jarak Killer di HUD", function()
+    AddRow("ESP", 10, "Radar Jarak Killer di HUD", function()
         CONFIG.KILLER_RADAR = not CONFIG.KILLER_RADAR
     end, function()
         return CONFIG.KILLER_RADAR and "AKTIF" or "MATI", CONFIG.KILLER_RADAR
     end)
 
-    AddRow("ESP", 10, "Jarak Maksimal ESP", function()
+    AddRow("ESP", 11, "Jarak Maksimal ESP", function()
         CONFIG.ESP_MAX_DIST = CycleChoice(CONFIG.ESP_MAX_DIST, { 160, 260, 400 })
     end, function()
         return tostring(CONFIG.ESP_MAX_DIST) .. "m", nil
     end)
 
-    AddActionButton("ESP", 11, "REFRESH SCAN ESP MAP", COLORS.CYAN_BG, COLORS.CYAN, function()
+    AddActionButton("ESP", 12, "REFRESH SCAN ESP MAP", COLORS.CYAN_BG, COLORS.CYAN, function()
         VD.ESP.LastWorldScan = 0
         VD.ESP.ClearAll()
         VD.SetStatus("ESP di-refresh (" .. tostring(#VD.ESP.WorldObjects) .. " objek map)", COLORS.CYAN)
