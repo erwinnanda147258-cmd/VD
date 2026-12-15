@@ -142,6 +142,8 @@ local VD = {
     },
     Parry = {
         LastParryAt = 0,
+        LastRechargeStr = nil,
+        LastRechargeTickAt = 0,
         HookedAnimators = setmetatable({}, { __mode = "k" }),
         HookedSounds = setmetatable({}, { __mode = "k" }),
     },
@@ -1736,6 +1738,114 @@ do
         return nil
     end
 
+    local function IsParryDaggerOnCooldown(lp, pg, itemBtn, dagger)
+        if not lp then return false end
+        local now = os.clock()
+
+        -- 1. Cek atribut Cooldown / ItemRechargeClock pada Player & Character
+        local okRc, rcVal = pcall(function() return lp:GetAttribute("ItemRechargeClock") end)
+        if okRc and rcVal ~= nil then
+            local rcStr = tostring(rcVal)
+            if VD.Parry.LastRechargeStr ~= nil and rcStr ~= VD.Parry.LastRechargeStr then
+                VD.Parry.LastRechargeTickAt = now
+            end
+            VD.Parry.LastRechargeStr = rcStr
+
+            if typeof(rcVal) == "number" then
+                if rcVal > 1e8 then
+                    if workspace:GetServerTimeNow() < rcVal then return true end
+                elseif rcVal > 0.05 and rcVal < 120 then
+                    return true
+                end
+            elseif typeof(rcVal) == "Vector2" then
+                -- Jika X > 0 dan sedang aktif ticking (atau X < Y sebagai progress recharge)
+                if (rcVal.Y > 0 and rcVal.X < rcVal.Y) then return true end
+                if rcVal.X > 0.05 and (now - (VD.Parry.LastRechargeTickAt or 0)) <= 0.75 then
+                    return true
+                end
+            elseif typeof(rcVal) == "NumberRange" then
+                if rcVal.Min > 0.05 and (now - (VD.Parry.LastRechargeTickAt or 0)) <= 0.75 then
+                    return true
+                end
+            end
+        else
+            VD.Parry.LastRechargeStr = nil
+        end
+
+        for _, target in ipairs({ lp, lp.Character, dagger }) do
+            if target then
+                for _, attr in ipairs({ "ItemCooldown", "ParryCooldown", "OnCooldown", "ItemOnCooldown", "Cooldown" }) do
+                    local okA, v = pcall(function() return target:GetAttribute(attr) end)
+                    if okA and v ~= nil then
+                        if v == true then return true end
+                        if typeof(v) == "number" and v > 0.05 then return true end
+                    end
+                end
+                local okCan, canUse = pcall(function() return target:GetAttribute("CanUseItem") end)
+                if okCan and canUse == false then return true end
+            end
+        end
+
+        -- 2. Cek tampilan tombol Item Mobile di Survivor-mob.Controls (angka CD, overlay CD, atau tombol redup/nonaktif)
+        local checkRoots = {}
+        if itemBtn and itemBtn.Parent then
+            table.insert(checkRoots, itemBtn)
+            if itemBtn.Parent.Name ~= "Controls" then
+                table.insert(checkRoots, itemBtn.Parent)
+            end
+        elseif pg then
+            local sm = pg:FindFirstChild("Survivor-mob")
+            local ctrl = sm and sm:FindFirstChild("Controls")
+            local it = ctrl and ctrl:FindFirstChild("Item", true)
+            if it then table.insert(checkRoots, it) end
+        end
+
+        for _, rootObj in ipairs(checkRoots) do
+            if rootObj:IsA("GuiButton") then
+                if rootObj.Active == false then return true end
+                local okInt, inter = pcall(function() return rootObj.Interactable end)
+                if okInt and inter == false then return true end
+            end
+            for _, d in ipairs(rootObj:GetDescendants()) do
+                if d:IsA("GuiObject") and d.Visible and IsGuiActuallyVisible(d, pg) then
+                    local dn = string.lower(d.Name or "")
+                    -- Teks angka cooldown (mis. "15", "8.4", "12s")
+                    if d:IsA("TextLabel") or d:IsA("TextButton") then
+                        local txt = string.gsub(d.Text or "", "%s+", "")
+                        local num = tonumber(string.match(txt, "^(%d+%.?%d*)s?$"))
+                        if num and num > 0.05 then
+                            return true
+                        end
+                    end
+                    -- Overlay bar/frame khusus cooldown yang sedang terlihat
+                    if string.find(dn, "cooldown", 1, true) or dn == "cd"
+                        or string.find(dn, "recharge", 1, true) or string.find(dn, "timer", 1, true)
+                        or string.find(dn, "lock", 1, true) or string.find(dn, "disabled", 1, true) then
+                        if d.AbsoluteSize.X > 2 and d.AbsoluteSize.Y > 2 then
+                            local visAlpha = true
+                            if d:IsA("Frame") and d.BackgroundTransparency >= 0.95 then visAlpha = false end
+                            if d:IsA("ImageLabel") and d.ImageTransparency >= 0.95 then visAlpha = false end
+                            if visAlpha then return true end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- 3. Cek Value Object di dalam Tool Dagger (jika ada)
+        if dagger then
+            for _, child in ipairs(dagger:GetDescendants()) do
+                local cn = string.lower(child.Name or "")
+                if string.find(cn, "cooldown", 1, true) or cn == "cd" or string.find(cn, "recharge", 1, true) then
+                    if child:IsA("BoolValue") and child.Value == true then return true end
+                    if (child:IsA("NumberValue") or child:IsA("IntValue")) and child.Value > 0.05 then return true end
+                end
+            end
+        end
+
+        return false
+    end
+
     local function TriggerParryDagger(reason)
         local now = os.clock()
         if (now - VD.Parry.LastParryAt) < 1.1 then return false end
@@ -1748,6 +1858,14 @@ do
         local dagger, isEquipped = FindParryDagger(lp)
         if not hasVDParryAttr and not dagger then
             return false
+        end
+
+        local pg = lp:FindFirstChild("PlayerGui")
+        local itemBtn = FindMobileItemButton(pg)
+
+        -- JANGAN trigger auto parry jika Parrying Dagger sedang Cooldown!
+        if IsParryDaggerOnCooldown(lp, pg, itemBtn, dagger) then
+            return false, "cooldown"
         end
 
         VD.Parry.LastParryAt = now
@@ -1765,9 +1883,7 @@ do
         -- 2. Sistem resmi Violence District:
         --    Mobile -> klik tombol "Item" di PlayerGui["Survivor-mob"].Controls
         --    PC     -> kirim MouseButton2 (kb_item = MouseButton2)
-        local pg = lp:FindFirstChild("PlayerGui")
         local clickedMob = false
-        local itemBtn = FindMobileItemButton(pg)
         if itemBtn then
             clickedMob = VD.ClickButton(itemBtn)
         end
@@ -1786,9 +1902,13 @@ do
 
     VD.Actions.TestParryDagger = function()
         VD.Parry.LastParryAt = 0
-        local ok = TriggerParryDagger("manual test")
+        local ok, err = TriggerParryDagger("manual test")
         if not ok then
-            VD.SetStatus("Dagger tidak terdeteksi (pastikan bawa Parrying Dagger)", COLORS.DANGER_TEXT)
+            if err == "cooldown" then
+                VD.SetStatus("Dagger sedang Cooldown (Auto Parry ditahan)", COLORS.TEXT_MUTED)
+            else
+                VD.SetStatus("Dagger tidak terdeteksi (pastikan bawa Parrying Dagger)", COLORS.DANGER_TEXT)
+            end
         end
         return ok
     end
@@ -1984,6 +2104,23 @@ do
             local role = VD.GetEffectiveRole()
 
             -- A. Survivor: Auto Parry Dagger
+            if role ~= "MYERS" and CONFIG.AUTO_PARRY_DAGGER then
+                -- Pantau perubahan ItemRechargeClock agar deteksi cooldown selalu akurat real-time
+                local lp = Players.LocalPlayer
+                if lp then
+                    local okRc, rcVal = pcall(function() return lp:GetAttribute("ItemRechargeClock") end)
+                    if okRc and rcVal ~= nil then
+                        local rcStr = tostring(rcVal)
+                        if VD.Parry.LastRechargeStr ~= nil and rcStr ~= VD.Parry.LastRechargeStr then
+                            VD.Parry.LastRechargeTickAt = os.clock()
+                        end
+                        VD.Parry.LastRechargeStr = rcStr
+                    else
+                        VD.Parry.LastRechargeStr = nil
+                    end
+                end
+            end
+
             if role ~= "MYERS" and CONFIG.AUTO_PARRY_DAGGER and VD.KillerModel and VD.KillerModel.Parent then
                 HookKillerCombatSignals(VD.KillerModel)
                 local _, myHum, myRoot = VD.GetLocalRoot()
