@@ -75,7 +75,7 @@ local CONFIG = {
     ANTI_SLOW_VAULT = true,
     VAULT_SPEED_MULT = 1.38,        -- Kecepatan animasi vault halus (aman & responsif)
     AUTO_PARRY_DAGGER = true,
-    PARRY_RANGE = 15.5,             -- Jarak maksimal Killer saat mengayun agar dagger otomatis parry
+    PARRY_RANGE = 8.5,              -- Jarak ketat (hanya saat ayunan/lunge Killer benar-benar bakal kena badan!)
     PARRY_AUTO_EQUIP = true,        -- Otomatis equip Parrying Dagger dari Backpack jika belum dipegang
 
     -- Killer Helper (Khusus Myers / The Masked)
@@ -238,7 +238,7 @@ do
         if not btn or not btn.Parent then return false end
         local fired = false
         if typeof(firesignal) == "function" then
-            -- Mobile Roblox buttons sering memakai MouseButton1Down / Activated / MouseButton1Click
+            -- Mobile Roblox: firesignal langsung memicu tombol TANPA mengganggu sentuhan joystick gerak!
             if btn.MouseButton1Down then
                 local ok = pcall(firesignal, btn.MouseButton1Down)
                 if ok then fired = true end
@@ -254,6 +254,11 @@ do
             if btn.MouseButton1Up then
                 pcall(firesignal, btn.MouseButton1Up)
             end
+        end
+        -- PENTING UNTUK MOBILE: JANGAN jalankan VirtualInputManager touch/mouse jika firesignal sudah sukses,
+        -- karena SendMouseButtonEvent akan memutus/melepas drag joystick gerak (bikin karakter diam)!
+        if fired then
+            return true
         end
         if VirtualInputManager then
             pcall(function()
@@ -1655,22 +1660,111 @@ do
         return ok
     end
 
+    local function HasObstacleOrWindowBetween(killerChar, myChar, kPos, myPos)
+        local exclude = { killerChar, myChar }
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p.Character and p.Character ~= killerChar and p.Character ~= myChar then
+                table.insert(exclude, p.Character)
+            end
+        end
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = exclude
+        params.IgnoreWater = true
+
+        local function IsBlockingHit(res)
+            if not res or not res.Instance then return false end
+            local hit = res.Instance
+            -- 1. Jika menabrak objek padat (tembok, bingkai jendela, pallet tertutup, batu, pohon)
+            if hit.CanCollide then
+                return true
+            end
+            -- 2. Jika menabrak hitbox/part Window / Vault / Pallet (walau CanCollide=false!)
+            local cur = hit
+            for _ = 1, 3 do
+                if not cur or cur == workspace then break end
+                local nl = string.lower(cur.Name or "")
+                if string.find(nl, "window", 1, true) or string.find(nl, "vault", 1, true)
+                    or string.find(nl, "pallet", 1, true) or string.find(nl, "wall", 1, true) then
+                    return true
+                end
+                cur = cur.Parent
+            end
+            return false
+        end
+
+        -- Cek 2 garis raycast: dada (+0.4) dan pinggang/sill jendela (-1.1)
+        -- Jika salah satu terhalang tembok/jendela/pallet -> serangan Killer TIDAK tembus!
+        for _, yOff in ipairs({ 0.4, -1.1 }) do
+            local origin = kPos + Vector3.new(0, yOff, 0)
+            local target = myPos + Vector3.new(0, yOff, 0)
+            local dir = target - origin
+            if dir.Magnitude > 0.2 then
+                local res = workspace:Raycast(origin, dir, params)
+                if IsBlockingHit(res) then
+                    return true
+                end
+            end
+        end
+        return false
+    end
+
     local function IsKillerThreateningMe(killerChar, maxRange)
-        local _, myHum, myRoot = VD.GetLocalRoot()
-        if not myRoot or not myHum or myHum.Health <= 0 or not killerChar then return false end
+        local myChar, myHum, myRoot = VD.GetLocalRoot()
+        if not myChar or not myRoot or not myHum or myHum.Health <= 0 or not killerChar then return false end
         local kRoot = killerChar:FindFirstChild("HumanoidRootPart") or killerChar.PrimaryPart
         if not kRoot then return false end
 
-        local toMe = myRoot.Position - kRoot.Position
-        local dist = toMe.Magnitude
-        if dist > (maxRange or CONFIG.PARRY_RANGE or 15.5) then
+        -- 1. Cek beda ketinggian (lantai atas/bawah tidak bisa kena!)
+        local yDiff = math.abs(myRoot.Position.Y - kRoot.Position.Y)
+        if yDiff > 4.5 then
             return false
         end
-        if dist <= 6.5 then
-            return true -- Sangat dekat: pasti kena hitbox ayunan!
+
+        local toMe = myRoot.Position - kRoot.Position
+        local dist = toMe.Magnitude
+        local capRange = math.clamp(tonumber(maxRange or CONFIG.PARRY_RANGE) or 8.5, 5.5, 12.0)
+        if dist > capRange or dist < 0.05 then
+            return false
         end
-        local facingDot = kRoot.CFrame.LookVector:Dot(toMe.Unit)
-        return facingDot >= 0.25
+
+        -- 2. Cek arah hadap Killer ketat (Killer harus benar-benar mengarah ke kita, bukan ke teman/udara)
+        local horizToMe = Vector3.new(toMe.X, 0, toMe.Z)
+        local horizLook = Vector3.new(kRoot.CFrame.LookVector.X, 0, kRoot.CFrame.LookVector.Z)
+        local facingDot = 1
+        if horizToMe.Magnitude > 0.1 and horizLook.Magnitude > 0.1 then
+            facingDot = horizLook.Unit:Dot(horizToMe.Unit)
+        end
+        if dist > 4.2 then
+            if facingDot < 0.62 then return false end -- Harus menghadap langsung (~50 derajat)
+        else
+            if facingDot < 0.25 then return false end -- Sangat dekat tapi tetap tidak boleh membelakangi
+        end
+
+        -- 3. Cek jangkauan hit nyata (membedakan Killer diam/jalan biasa vs Lunge kencang ke arah kita)
+        local kVel = kRoot.AssemblyLinearVelocity
+        local approachSpeed = (horizToMe.Magnitude > 0.1) and Vector3.new(kVel.X, 0, kVel.Z):Dot(horizToMe.Unit) or 0
+        local predictedPos = kRoot.Position + kVel * 0.18
+        local predictedDist = (myRoot.Position - predictedPos).Magnitude
+
+        if approachSpeed < 10.0 then
+            -- Pukulan M1 biasa (non-lunge): hanya masuk jika jarak <= 7.2 stud
+            if dist > math.min(capRange, 7.2) then
+                return false
+            end
+        else
+            -- Lunge ke arah kita: pastikan prediksi 0.18 dtk ke depan benar-benar menyentuh hitbox kita
+            if dist > 6.0 and predictedDist > 6.8 then
+                return false
+            end
+        end
+
+        -- 4. Cek penghalang Tembok / Jendela / Pallet (Anti-Parry saat di seberang jendela!)
+        if HasObstacleOrWindowBetween(killerChar, myChar, kRoot.Position, myRoot.Position) then
+            return false
+        end
+
+        return true
     end
 
     local function HookKillerCombatSignals(killerChar)
@@ -1694,9 +1788,13 @@ do
                     or string.find(aname, "slash", 1, true) or string.find(aname, "lunge", 1, true)
                     or string.find(aname, "stab", 1, true) or string.find(aname, "hit", 1, true)
                     or string.find(aname, "strike", 1, true) or string.find(aname, "m1", 1, true)
-                -- Abaikan animasi stun/vault/pickup jika namanya jelas
+                -- Abaikan animasi non-serangan (stun, vault, break pallet, kick gen, pickup, hook, stalk, emote)
                 local isIgnore = string.find(aname, "stun", 1, true) or string.find(aname, "vault", 1, true)
                     or string.find(aname, "break", 1, true) or string.find(aname, "pick", 1, true)
+                    or string.find(aname, "kick", 1, true) or string.find(aname, "hook", 1, true)
+                    or string.find(aname, "carry", 1, true) or string.find(aname, "drop", 1, true)
+                    or string.find(aname, "window", 1, true) or string.find(aname, "pallet", 1, true)
+                    or string.find(aname, "stalk", 1, true) or string.find(aname, "emote", 1, true)
                 if (isNamedAtk or (isActionPrio and not isIgnore)) then
                     if IsKillerThreateningMe(killerChar, CONFIG.PARRY_RANGE) then
                         TriggerParryDagger(isNamedAtk and "anim" or "action")
@@ -1760,13 +1858,14 @@ do
                 if myRoot and myHum and myHum.Health > 0 and kRoot then
                     local toMe = myRoot.Position - kRoot.Position
                     local dist = toMe.Magnitude
-                    if dist > 0.5 and dist <= math.min(CONFIG.PARRY_RANGE, 14.5) then
+                    local maxR = math.clamp(tonumber(CONFIG.PARRY_RANGE) or 8.5, 5.5, 12.0)
+                    if dist > 0.5 and dist <= maxR then
                         local dir = toMe.Unit
                         local vel = kRoot.AssemblyLinearVelocity
                         local approachSpeed = vel:Dot(dir)
                         local facingDot = kRoot.CFrame.LookVector:Dot(dir)
-                        -- Deteksi lonjakan kecepatan lunge ke arah kita
-                        if approachSpeed >= 15.5 and facingDot >= 0.45 then
+                        -- Deteksi lonjakan kecepatan lunge ke arah kita + wajib lolos cek jendela/tembok & hitbox!
+                        if approachSpeed >= 18.0 and facingDot >= 0.72 and IsKillerThreateningMe(VD.KillerModel, maxR) then
                             TriggerParryDagger("lunge")
                         end
                     end
@@ -2338,7 +2437,7 @@ do
     end)
 
     AddRow("SURV", 8, "Jarak Deteksi Ayunan Killer", function()
-        CONFIG.PARRY_RANGE = CycleChoice(CONFIG.PARRY_RANGE, { 13.0, 15.5, 18.0 })
+        CONFIG.PARRY_RANGE = CycleChoice(CONFIG.PARRY_RANGE, { 7.5, 8.5, 9.5, 11.0 })
     end, function()
         return tostring(CONFIG.PARRY_RANGE) .. " stud", nil
     end)
