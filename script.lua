@@ -73,7 +73,7 @@ local CONFIG = {
     SKILLCHECK_OFFSET_DEG = 104,    -- Kalibrasi zona putih (Great) pada tekstur Goal Violence District
     SKILLCHECK_LEAD_PX = 4,         -- Kompensasi piksel untuk bar skillcheck linear
     ANTI_SLOW_VAULT = true,
-    VAULT_SPEED_MULT = 1.38,        -- Kecepatan animasi vault halus (aman & responsif)
+    VAULT_SPEED_MULT = 1.85,        -- Kecepatan Fast Vault (default 1.85x agar selalu loncat cepat)
     AUTO_PARRY_DAGGER = true,
     PARRY_RANGE = 8.5,              -- Jarak ketat (hanya saat ayunan/lunge Killer benar-benar bakal kena badan!)
     PARRY_AUTO_EQUIP = true,        -- Otomatis equip Parrying Dagger dari Backpack jika belum dipegang
@@ -146,6 +146,8 @@ local VD = {
     },
     Vault = {
         LastBoostAt = 0,
+        LastActionTapAt = 0,
+        LastVaultItem = nil,
         HookedAnimators = setmetatable({}, { __mode = "k" }),
     },
     Myers = {
@@ -1402,11 +1404,11 @@ do
     end
 
     -- =========================================================================
-    -- 5B. ANTI-SLOW VAULT (JENDELA & PALLET)
+    -- 5B. ANTI-SLOW VAULT (JENDELA & PALLET - 3 LAPIS FAST VAULT MOBILE)
     -- =========================================================================
     local function FindNearestVaultObject(myRoot, maxDist)
         if not myRoot then return nil, 9999 end
-        local bestObj, bestDist = nil, maxDist or 10.5
+        local bestObj, bestDist = nil, maxDist or 13.0
         for _, item in ipairs(VD.ESP.WorldObjects) do
             if (item.kind == "WINDOW" or item.kind == "PALLET") and item.part and item.part.Parent then
                 local d = (item.part.Position - myRoot.Position).Magnitude
@@ -1419,6 +1421,66 @@ do
         return bestObj, bestDist
     end
 
+    local function FindMobileSprintButton(pg)
+        if not pg then return nil end
+        local sm = pg:FindFirstChild("Survivor-mob")
+        local ctrl = sm and sm:FindFirstChild("Controls")
+        if not ctrl then return nil end
+        local spr = ctrl:FindFirstChild("sprint") or ctrl:FindFirstChild("Sprint")
+        if spr and spr:IsA("GuiButton") then return spr end
+        for _, d in ipairs(ctrl:GetDescendants()) do
+            if d:IsA("GuiButton") then
+                local dn = string.lower(d.Name or "")
+                if string.find(dn, "sprint", 1, true) or string.find(dn, "run", 1, true) then
+                    return d
+                end
+            end
+        end
+        return nil
+    end
+
+    local function BoostVaultCrossing(char, root, vaultItem, track, mult)
+        -- 1. Percepat BodyVelocity / LinearVelocity yang dibuat game saat vault
+        for _, d in ipairs(root:GetChildren()) do
+            if d:IsA("BodyVelocity") then
+                pcall(function() d.Velocity = d.Velocity * math.min(mult, 2.0) end)
+            elseif d:IsA("LinearVelocity") then
+                pcall(function() d.VectorVelocity = d.VectorVelocity * math.min(mult, 2.0) end)
+            end
+        end
+
+        -- 2. Bantu dorong halus melintasi jendela/pallet agar cepat selesai seperti Fast Vault
+        if not vaultItem or not vaultItem.part or not vaultItem.part.Parent then return end
+        local startPos = root.Position
+        local vp = vaultItem.part.Position
+        local flatDir = Vector3.new(vp.X - startPos.X, 0, vp.Z - startPos.Z)
+        if flatDir.Magnitude < 0.25 or flatDir.Magnitude > 11.0 then return end
+        local unitDir = flatDir.Unit
+
+        task.spawn(function()
+            local t0 = os.clock()
+            local boostDur = math.clamp(0.42 / math.max(1.0, mult * 0.7), 0.16, 0.34)
+            while not VD.Destroyed and root and root.Parent and (os.clock() - t0) < boostDur do
+                if track and not track.IsPlaying then break end
+                pcall(function()
+                    if not root.Anchored then
+                        local curVel = root.AssemblyLinearVelocity
+                        local fwdSpeed = Vector3.new(curVel.X, 0, curVel.Z):Dot(unitDir)
+                        local targetSpeed = math.clamp(16.5 * mult, 20, 34)
+                        if fwdSpeed < targetSpeed then
+                            root.AssemblyLinearVelocity = Vector3.new(
+                                unitDir.X * targetSpeed,
+                                curVel.Y,
+                                unitDir.Z * targetSpeed
+                            )
+                        end
+                    end
+                end)
+                RunService.Heartbeat:Wait()
+            end
+        end)
+    end
+
     local function HookLocalVaultAnimator(char)
         if not char then return end
         local hum = char:FindFirstChildOfClass("Humanoid")
@@ -1429,8 +1491,17 @@ do
         VD.Track(animator.AnimationPlayed:Connect(function(track)
             if VD.Destroyed or not CONFIG.ANTI_SLOW_VAULT then return end
             if VD.GetEffectiveRole() == "MYERS" then return end
-            local anim = track and track.Animation
-            local aname = string.lower((track and track.Name or "") .. " " .. (anim and anim.Name or ""))
+            if not track then return end
+
+            local anim = track.Animation
+            local aname = string.lower((track.Name or "") .. " " .. (anim and anim.Name or ""))
+            -- Abaikan animasi jalan/lari/diam/lompat biasa
+            if string.find(aname, "walk", 1, true) or string.find(aname, "run", 1, true)
+                or string.find(aname, "idle", 1, true) or string.find(aname, "crouch", 1, true)
+                or string.find(aname, "heal", 1, true) or string.find(aname, "repair", 1, true) then
+                return
+            end
+
             local isNamedVault = string.find(aname, "vault", 1, true)
                 or string.find(aname, "window", 1, true)
                 or string.find(aname, "pallet", 1, true)
@@ -1439,30 +1510,43 @@ do
                 or string.find(aname, "hop", 1, true)
                 or string.find(aname, "slow", 1, true)
 
-            -- Jangan hanya bergantung pada nama animasi! Di Roblox, animasi vault sering bernama "Animation"
-            -- dengan Priority = Action saat karakter berada <= 10 stud dari Window/Pallet!
+            local _, _, myRoot = VD.GetLocalRoot()
+            local now = os.clock()
+            local recentActionTap = (now - (VD.Vault.LastActionTapAt or 0)) <= 0.95
+            local vaultItem = VD.Vault.LastVaultItem
+            if myRoot and (not vaultItem or not vaultItem.part or not vaultItem.part.Parent) then
+                vaultItem = FindNearestVaultObject(myRoot, 13.0)
+            end
+
             local isActionNearVault = false
-            if not isNamedVault and track then
+            if not isNamedVault and myRoot and vaultItem then
                 local prio = track.Priority
-                if prio == Enum.AnimationPriority.Action or prio == Enum.AnimationPriority.Action2
-                    or prio == Enum.AnimationPriority.Action3 or prio == Enum.AnimationPriority.Action4 then
-                    local _, _, myRoot = VD.GetLocalRoot()
-                    if myRoot and FindNearestVaultObject(myRoot, 10.0) ~= nil then
-                        isActionNearVault = true
-                    end
+                local isActionPrio = (prio == Enum.AnimationPriority.Action or prio == Enum.AnimationPriority.Action2
+                    or prio == Enum.AnimationPriority.Action3 or prio == Enum.AnimationPriority.Action4)
+                if recentActionTap or isActionPrio then
+                    isActionNearVault = true
                 end
             end
 
             if isNamedVault or isActionNearVault then
-                local mult = math.clamp(tonumber(CONFIG.VAULT_SPEED_MULT) or 1.38, 1.05, 1.85)
+                local mult = math.clamp(tonumber(CONFIG.VAULT_SPEED_MULT) or 1.85, 1.15, 2.8)
                 pcall(function()
                     track:AdjustSpeed(mult)
                 end)
-                local now = os.clock()
-                if (now - VD.Vault.LastBoostAt) > 1.0 then
+                -- Terapkan ulang AdjustSpeed di frame berikutnya (mencegah game menimpa speed animasi)
+                task.delay(0.04, function()
+                    if track and track.IsPlaying then
+                        pcall(function() track:AdjustSpeed(mult) end)
+                    end
+                end)
+                if myRoot then
+                    BoostVaultCrossing(char, myRoot, vaultItem, track, mult)
+                end
+                if (now - VD.Vault.LastBoostAt) > 0.75 then
                     VD.Vault.LastBoostAt = now
                     VD.Stats.FastVaults += 1
-                    VD.SetStatus("Fast Vault aktif (" .. tostring(mult) .. "x)", COLORS.CYAN)
+                    local kindTag = (vaultItem and vaultItem.kind) or "VAULT"
+                    VD.SetStatus(string.format("Fast Vault! (%s %.2fx)", kindTag, mult), COLORS.CYAN)
                 end
             end
         end))
@@ -1473,30 +1557,35 @@ do
         if VD.GetEffectiveRole() == "MYERS" then return end
         local char, hum, root = VD.GetLocalRoot()
         if not char or not hum or not root then return end
-        local vaultItem = FindNearestVaultObject(root, 12.0)
+        local vaultItem = FindNearestVaultObject(root, 13.0)
         if not vaultItem or not vaultItem.part then return end
+
+        VD.Vault.LastActionTapAt = os.clock()
+        VD.Vault.LastVaultItem = vaultItem
 
         pcall(function()
             local targetPos = Vector3.new(vaultItem.part.Position.X, root.Position.Y, vaultItem.part.Position.Z)
             local dir = targetPos - root.Position
-            if dir.Magnitude > 0.5 then
+            if dir.Magnitude > 0.35 then
+                -- 1. Luruskan badan tegak lurus ke Jendela/Pallet (syarat utama Fast Vault!)
                 root.CFrame = CFrame.lookAt(root.Position, targetPos)
+                -- 2. Beri dorongan momentum sprint ke depan agar game membaca status "lari kencang"
+                if not root.Anchored then
+                    local u = dir.Unit
+                    root.AssemblyLinearVelocity = Vector3.new(u.X * 22, root.AssemblyLinearVelocity.Y, u.Z * 22)
+                end
             end
-            -- Mobile Sprint: aktifkan tombol Sprint/Run di Survivor-mob.Controls jika tersedia
+            -- 3. Aktifkan tombol Sprint Mobile sesaat agar syarat sprint Fast Vault terpenuhi
             local lp = Players.LocalPlayer
             local pg = lp and lp:FindFirstChild("PlayerGui")
-            local sm = pg and pg:FindFirstChild("Survivor-mob")
-            local ctrl = sm and sm:FindFirstChild("Controls")
-            if ctrl then
-                for _, d in ipairs(ctrl:GetDescendants()) do
-                    if d:IsA("GuiButton") and IsGuiActuallyVisible(d, pg) then
-                        local dn = string.lower(d.Name or "")
-                        if string.find(dn, "sprint", 1, true) or string.find(dn, "run", 1, true) then
-                            VD.SafeFireSignal(d.MouseButton1Down)
-                            break
-                        end
+            local sprBtn = FindMobileSprintButton(pg)
+            if sprBtn then
+                VD.SafeFireSignal(sprBtn.MouseButton1Down)
+                task.delay(0.35, function()
+                    if not VD.Destroyed and sprBtn and sprBtn.Parent then
+                        VD.SafeFireSignal(sprBtn.MouseButton1Up)
                     end
-                end
+                end)
             end
         end)
     end
@@ -1514,7 +1603,7 @@ do
                 end
             end))
 
-            -- Hook tombol Action / Vault / Interact Mobile di Survivor-mob.Controls agar Anti-Slow Vault jalan di HP!
+            -- Hook tombol Action / Vault Mobile di Survivor-mob.Controls (InputBegan Touch + MouseButton1Down)
             task.spawn(function()
                 local hookedAction = setmetatable({}, { __mode = "k" })
                 while not VD.Destroyed do
@@ -1530,6 +1619,13 @@ do
                                     or string.find(on, "vault", 1, true) or string.find(pn, "vault", 1, true)
                                     or string.find(on, "interact", 1, true) or string.find(pn, "interact", 1, true) then
                                     hookedAction[obj] = true
+                                    -- InputBegan (Touch) terpicu LEBIH AWAL dari Activated, jadi Fast Vault siap sebelum game proses!
+                                    VD.Track(obj.InputBegan:Connect(function(inp)
+                                        if inp.UserInputType == Enum.UserInputType.Touch
+                                            or inp.UserInputType == Enum.UserInputType.MouseButton1 then
+                                            AssistFastVaultAlignment()
+                                        end
+                                    end))
                                     VD.Track(obj.MouseButton1Down:Connect(AssistFastVaultAlignment))
                                 end
                             end
@@ -2425,7 +2521,7 @@ do
     end)
 
     AddRow("SURV", 6, "Kecepatan Animasi Vault", function()
-        CONFIG.VAULT_SPEED_MULT = CycleChoice(CONFIG.VAULT_SPEED_MULT, { 1.25, 1.38, 1.55, 1.70 })
+        CONFIG.VAULT_SPEED_MULT = CycleChoice(CONFIG.VAULT_SPEED_MULT, { 1.5, 1.85, 2.2, 2.6 })
     end, function()
         return tostring(CONFIG.VAULT_SPEED_MULT) .. "x", nil
     end)
