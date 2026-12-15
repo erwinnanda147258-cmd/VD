@@ -70,7 +70,7 @@ local CONFIG = {
     AUTO_SKILLCHECK = true,
     SKILLCHECK_WHITE_ONLY = true,   -- Wajib target zona PUTIH (Great) terus!
     SKILLCHECK_LEAD_DEG = 5.5,      -- Kompensasi ping/frame (derajat) sebelum jarum menyentuh zona putih
-    SKILLCHECK_OFFSET_DEG = 0,      -- Offset sudut zona putih jika gambar Goal miring (bisa diatur di HUD)
+    SKILLCHECK_OFFSET_DEG = 104,    -- Kalibrasi zona putih (Great) pada tekstur Goal Violence District
     SKILLCHECK_LEAD_PX = 4,         -- Kompensasi piksel untuk bar skillcheck linear
     ANTI_SLOW_VAULT = true,
     VAULT_SPEED_MULT = 1.38,        -- Kecepatan animasi vault halus (aman & responsif)
@@ -1308,19 +1308,34 @@ do
                 VD.SkillCheck.ActiveGui = nil
                 prevRot = nil
 
-                -- Deteksi GERAK jarum langsung di SkillCheckPromptGui.Check (bekerja 100% apapun nama child-nya!)
+                -- Fast-path RESMI Violence District (hasil Live Scan):
+                -- PlayerGui.SkillCheckPromptGui.Check -> Line (jarum) + TrapPerfect / Goal (zona target)
                 local scGui = pg:FindFirstChild("SkillCheckPromptGui") or pg:FindFirstChild("SkillCheckPromptGui-con")
                 local chk = scGui and scGui.Enabled and (scGui:FindFirstChild("Check") or scGui)
                 if chk and IsGuiActuallyVisible(chk, pg) then
-                    local movNeedle, movMode = DetectMovingNeedleInCheck(chk, pg)
-                    if movNeedle then
-                        local wZone = PickWhiteZoneInCheck(chk, movNeedle, pg)
-                        if wZone then
-                            VD.SkillCheck.ActiveGui = chk
-                            VD.SkillCheck.NeedleObj = movNeedle
-                            VD.SkillCheck.WhiteZoneObj = wZone
-                            VD.SkillCheck.Mode = movMode
-                            needle, zone, container = movNeedle, wZone, chk
+                    local vdLine = chk:FindFirstChild("Line")
+                    local vdTrapPerf = chk:FindFirstChild("TrapPerfect")
+                    local vdGoal = (vdTrapPerf and vdTrapPerf:IsA("GuiObject") and vdTrapPerf.Visible and vdTrapPerf)
+                        or chk:FindFirstChild("Goal")
+                    if vdLine and vdGoal and vdLine:IsA("GuiObject") and vdGoal:IsA("GuiObject")
+                        and vdLine.Visible and vdGoal.Visible then
+                        VD.SkillCheck.ActiveGui = chk
+                        VD.SkillCheck.NeedleObj = vdLine
+                        VD.SkillCheck.WhiteZoneObj = vdGoal
+                        VD.SkillCheck.Mode = "ROT"
+                        needle, zone, container = vdLine, vdGoal, chk
+                    else
+                        -- Fallback deteksi gerak otomatis jika nama berubah
+                        local movNeedle, movMode = DetectMovingNeedleInCheck(chk, pg)
+                        if movNeedle then
+                            local wZone = PickWhiteZoneInCheck(chk, movNeedle, pg)
+                            if wZone then
+                                VD.SkillCheck.ActiveGui = chk
+                                VD.SkillCheck.NeedleObj = movNeedle
+                                VD.SkillCheck.WhiteZoneObj = wZone
+                                VD.SkillCheck.Mode = movMode
+                                needle, zone, container = movNeedle, wZone, chk
+                            end
                         end
                     end
                 end
@@ -1344,7 +1359,7 @@ do
             local mode = VD.SkillCheck.Mode or "ROT"
             if mode == "ROT" then
                 local curRot = NormalizeDeg(needle.Rotation)
-                local offsetDeg = tonumber(CONFIG.SKILLCHECK_OFFSET_DEG) or 0
+                local offsetDeg = (zone.Name == "TrapPerfect") and 0 or (tonumber(CONFIG.SKILLCHECK_OFFSET_DEG) or 104)
                 local zoneRot = NormalizeDeg(zone.Rotation + offsetDeg)
                 if prevRot ~= nil then
                     local step = AngularDiffSigned(curRot, prevRot)
@@ -1361,8 +1376,9 @@ do
                 if diff <= lead and diff >= -6.5 then
                     VD.SkillCheck.LastTriggerAt = now
                     VD.Stats.SkillChecksHit += 1
-                    TriggerSkillCheckInput(pg, container)
-                    VD.SetStatus("Auto Skill Check #" .. tostring(VD.Stats.SkillChecksHit) .. " (" .. zone.Name .. ")", COLORS.ACCENT_TEXT)
+                    task.spawn(TriggerSkillCheckInput, pg, container)
+                    VD.SetStatus(string.format("SkillCheck #%d (L=%.0f G=%.0f+%d)",
+                        VD.Stats.SkillChecksHit, curRot, zone.Rotation, offsetDeg), COLORS.ACCENT_TEXT)
                 end
             else
                 -- Mode Linear Bar (X): tembak saat tengah jarum masuk ke kotak zona PUTIH
@@ -1776,7 +1792,8 @@ do
                                         if d:IsA("GuiButton") and IsGuiActuallyVisible(d, pg) then
                                             local dn = string.lower(d.Name or "")
                                             local pn = d.Parent and string.lower(d.Parent.Name or "") or ""
-                                            if string.find(dn, "stalk", 1, true) or string.find(pn, "stalk", 1, true)
+                                            if dn == "move1" or pn == "move1"
+                                                or string.find(dn, "stalk", 1, true) or string.find(pn, "stalk", 1, true)
                                                 or string.find(dn, "power", 1, true) or string.find(pn, "power", 1, true)
                                                 or string.find(dn, "ability", 1, true) or string.find(pn, "ability", 1, true)
                                                 or string.find(dn, "secondary", 1, true) then
@@ -2297,9 +2314,9 @@ do
     end)
 
     AddRow("SURV", 4, "Offset Sudut Zona Putih", function()
-        CONFIG.SKILLCHECK_OFFSET_DEG = CycleChoice(CONFIG.SKILLCHECK_OFFSET_DEG or 0, { 0, 15, 30, 45, 90, 104, 120, -15, -30 })
+        CONFIG.SKILLCHECK_OFFSET_DEG = CycleChoice(CONFIG.SKILLCHECK_OFFSET_DEG or 104, { 104, 108, 112, 116, 0, 96, 100 })
     end, function()
-        return tostring(CONFIG.SKILLCHECK_OFFSET_DEG or 0) .. " deg", nil
+        return tostring(CONFIG.SKILLCHECK_OFFSET_DEG or 104) .. " deg", nil
     end)
 
     AddRow("SURV", 5, "Anti-Slow Vault (Jendela/Pallet)", function()
