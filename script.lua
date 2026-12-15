@@ -48,7 +48,7 @@ local CONFIG = {
     UI_SCALE = 1.0,
     HUD_POS_X = -1,
     HUD_POS_Y = -1,
-    PC_HOTKEYS = true,
+    PC_HOTKEYS = false,
 
     -- Peran aktif: "AUTO" (deteksi otomatis), "SURV", atau "MYERS"
     ROLE_MODE = "AUTO",
@@ -70,6 +70,7 @@ local CONFIG = {
     AUTO_SKILLCHECK = true,
     SKILLCHECK_WHITE_ONLY = true,   -- Wajib target zona PUTIH (Great) terus!
     SKILLCHECK_LEAD_DEG = 5.5,      -- Kompensasi ping/frame (derajat) sebelum jarum menyentuh zona putih
+    SKILLCHECK_OFFSET_DEG = 0,      -- Offset sudut zona putih jika gambar Goal miring (bisa diatur di HUD)
     SKILLCHECK_LEAD_PX = 4,         -- Kompensasi piksel untuk bar skillcheck linear
     ANTI_SLOW_VAULT = true,
     VAULT_SPEED_MULT = 1.38,        -- Kecepatan animasi vault halus (aman & responsif)
@@ -117,7 +118,7 @@ local VD = {
     KillerName = "",
     KillerDistance = 9999,
     IsMyersMatch = false,
-    LastStatus = "Siap • Violence District Pro v1.0",
+    LastStatus = "Siap • Violence District Pro v1.1 Mobile",
     Stats = {
         SkillChecksHit = 0,
         ParriesTriggered = 0,
@@ -169,7 +170,7 @@ local VD = {
             "ESP_ENABLED", "ESP_KILLER", "ESP_SURVIVOR", "ESP_GENERATOR",
             "ESP_PALLET", "ESP_WINDOW", "ESP_HOOK", "ESP_GATE", "ESP_MAX_DIST",
             "FULLBRIGHT", "KILLER_RADAR",
-            "AUTO_SKILLCHECK", "SKILLCHECK_WHITE_ONLY", "SKILLCHECK_LEAD_DEG", "SKILLCHECK_LEAD_PX",
+            "AUTO_SKILLCHECK", "SKILLCHECK_WHITE_ONLY", "SKILLCHECK_LEAD_DEG", "SKILLCHECK_OFFSET_DEG", "SKILLCHECK_LEAD_PX",
             "ANTI_SLOW_VAULT", "VAULT_SPEED_MULT",
             "AUTO_PARRY_DAGGER", "PARRY_RANGE", "PARRY_AUTO_EQUIP",
             "MYERS_STALK_LOS", "MYERS_AUTO_STALK", "MYERS_NO_BLIND",
@@ -337,12 +338,24 @@ do
 
     VD.Cfg.Load()
 end
--- // 4. ENGINE VISUAL, ESP ADAPTIF, FULLBRIGHT, RADAR KILLER & MYERS LOS //
+    -- // 4. ENGINE VISUAL, ESP ADAPTIF, FULLBRIGHT, RADAR KILLER & MYERS LOS //
 do
-    local espFolder = Instance.new("Folder")
-    espFolder.Name = "VD_ESP_Container"
-    espFolder.Parent = GuiParent
-    VD.ESP.Folder = espFolder
+    -- PENTING UNTUK DELTA MOBILE:
+    -- Highlight & BillboardGui TIDAK dirender oleh Roblox jika ditaruh di gethui()!
+    -- Solusi 100% tampil di Mobile:
+    --   - BillboardGui -> ditaruh di CoreGui (fallback ke BasePart target)
+    --   - Highlight    -> ditaruh langsung di Model/Character target di Workspace
+    local bbFolder = nil
+    local okCore = pcall(function()
+        local old = CoreGui:FindFirstChild("VD_ESP_Billboards")
+        if old then old:Destroy() end
+        local f = Instance.new("Folder")
+        f.Name = "VD_ESP_Billboards"
+        f.Parent = CoreGui
+        bbFolder = f
+    end)
+    if not okCore then bbFolder = nil end
+    VD.ESP.Folder = bbFolder
 
     local MYERS_KEYWORDS = { "myers", "shape", "masked", "michael", "stalker" }
     local KILLER_KEYWORDS = {
@@ -455,12 +468,12 @@ do
         local parentL = inst.Parent and string.lower(inst.Parent.Name or "") or ""
         local combined = parentL .. "/" .. nameL
 
-        -- Ambil BasePart representatif
+        -- Ambil BasePart representatif (rekursif agar model bertingkat tetap terbaca)
         local part = nil
         if inst:IsA("BasePart") then
             part = inst
         elseif inst:IsA("Model") then
-            part = inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart")
+            part = inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true)
         end
         if not part then return nil, nil end
 
@@ -557,24 +570,37 @@ do
 
         local hl = nil
         if useHighlight then
+            -- Hapus Highlight bekas jika ada (anti-duplikat saat re-execute)
+            local oldHl = inst:FindFirstChild("VD_HL_" .. kind)
+            if oldHl then pcall(function() oldHl:Destroy() end) end
+
             hl = Instance.new("Highlight")
             hl.Name = "VD_HL_" .. kind
             hl.Adornee = inst
             hl.FillColor = color
             hl.OutlineColor = color
-            hl.FillTransparency = (kind == "KILLER" or kind == "SURV") and 0.58 or 0.72
+            hl.FillTransparency = (kind == "KILLER" or kind == "SURV") and 0.55 or 0.70
             hl.OutlineTransparency = 0.05
             hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-            hl.Parent = espFolder
+            -- Parent langsung ke target di Workspace agar 100% dirender di Delta Mobile!
+            local okHl = pcall(function() hl.Parent = inst end)
+            if not okHl then
+                pcall(function() hl.Parent = workspace end)
+            end
         end
 
         local bb = Instance.new("BillboardGui")
         bb.Name = "VD_BB_" .. kind
         bb.Adornee = part
-        bb.Size = UDim2.new(0, 145, 0, 28)
+        bb.Size = UDim2.new(0, 155, 0, 28)
         bb.StudsOffset = Vector3.new(0, (kind == "KILLER" or kind == "SURV") and 3.4 or 2.2, 0)
         bb.AlwaysOnTop = true
-        bb.Parent = espFolder
+        -- Parent ke CoreGui (bukan gethui!) dengan fallback langsung ke part target
+        if bbFolder and bbFolder.Parent then
+            bb.Parent = bbFolder
+        else
+            pcall(function() bb.Parent = part end)
+        end
 
         local lbl = Instance.new("TextLabel")
         lbl.Size = UDim2.new(1, 0, 1, 0)
@@ -610,67 +636,99 @@ do
         return res.Instance and res.Instance:IsDescendantOf(targetChar)
     end
 
-    -- Scan objek map presisi untuk Violence District (Workspace.Map: Pallets, Generator, Hook, Gate, Window)
-    -- Bebas duplikat sub-part (seperti PalletPoint/Intact) & 10x lebih cepat!
+    -- Scan objek map presisi untuk Violence District (rekursif aman + bebas duplikat sub-part)
     local function ScanWorldObjects()
         table.clear(VD.ESP.WorldObjects)
         local seen = {}
 
+        local function HasSeenAncestor(inst)
+            local cur = inst and inst.Parent
+            while cur and cur ~= workspace do
+                if seen[cur] then return true end
+                cur = cur.Parent
+            end
+            return false
+        end
+
         local function AddObj(inst, kind)
-            if not inst or not inst.Parent or seen[inst] then return end
-            local part = inst:IsA("BasePart") and inst or (inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart"))
-            if not part then return end
+            if not inst or not inst.Parent or seen[inst] or HasSeenAncestor(inst) then return end
+            if Players:GetPlayerFromCharacter(inst) then return end
+            local part = nil
+            if inst:IsA("BasePart") then
+                part = inst
+            elseif inst:IsA("Model") then
+                part = inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true)
+            end
+            if not part or part.Size.Magnitude > 65 then return end
             seen[inst] = true
             table.insert(VD.ESP.WorldObjects, { inst = inst, kind = kind, part = part })
         end
 
-        local mapFolder = workspace:FindFirstChild("Map")
-        if mapFolder then
-            -- 1. Pallets (hanya model utama per pallet, bukan sub-part PalletPoint/Intact!)
-            local palletsFolder = mapFolder:FindFirstChild("Pallets")
-            if palletsFolder then
-                for _, pObj in ipairs(palletsFolder:GetChildren()) do
-                    AddObj(pObj, "PALLET")
+        local function AddFolderChildren(folder, kind)
+            if not folder then return end
+            for _, obj in ipairs(folder:GetChildren()) do
+                if obj:IsA("Model") or obj:IsA("BasePart") then
+                    AddObj(obj, kind)
+                elseif obj:IsA("Folder") then
+                    AddFolderChildren(obj, kind)
                 end
             end
-            -- 2. Generators (Workspace.Map.Generator / Generators)
-            local genFolder = mapFolder:FindFirstChild("Generator") or mapFolder:FindFirstChild("Generators")
-            if genFolder then
-                for _, gObj in ipairs(genFolder:GetChildren()) do
-                    if gObj:IsA("Model") or gObj:IsA("BasePart") then
-                        AddObj(gObj, "GEN")
+        end
+
+        local mapFolder = workspace:FindFirstChild("Map") or workspace:FindFirstChild("map")
+        if mapFolder then
+            -- 1. Folder khusus yang umum di Violence District
+            local folderMap = {
+                { names = { "Pallets", "Pallet" }, kind = "PALLET" },
+                { names = { "Generators", "Generator", "Gens" }, kind = "GEN" },
+                { names = { "Windows", "Window", "Vaults" }, kind = "WINDOW" },
+                { names = { "Hooks", "Hook" }, kind = "HOOK" },
+                { names = { "ExitGates", "ExitGate", "Gates", "Gate" }, kind = "GATE" },
+            }
+            for _, entry in ipairs(folderMap) do
+                for _, fname in ipairs(entry.names) do
+                    local f = mapFolder:FindFirstChild(fname)
+                    if f then
+                        if f:IsA("Folder") then
+                            AddFolderChildren(f, entry.kind)
+                        elseif f:IsA("Model") or f:IsA("BasePart") then
+                            AddObj(f, entry.kind)
+                        end
                     end
                 end
             end
-            -- 3. Anak langsung Workspace.Map (Hook, Gate/gate, Window, Generator lepas)
-            for _, child in ipairs(mapFolder:GetChildren()) do
-                if not seen[child] and child ~= palletsFolder and child ~= genFolder then
-                    local nl = string.lower(child.Name or "")
-                    if nl == "hook" or string.find(nl, "hook", 1, true) then
-                        AddObj(child, "HOOK")
-                    elseif nl == "gate" or string.find(nl, "exitgate", 1, true) or string.find(nl, "exit_gate", 1, true) then
-                        AddObj(child, "GATE")
-                    elseif nl == "window" or string.find(nl, "window", 1, true) then
-                        AddObj(child, "WINDOW")
-                    elseif nl == "generator" or string.find(nl, "generator", 1, true) then
-                        AddObj(child, "GEN")
-                    elseif nl == "pallet" or string.find(nl, "pallet", 1, true) then
-                        AddObj(child, "PALLET")
+
+            -- 2. Scan rekursif di dalam Workspace.Map untuk Window/Hook/Gate/Gen di dalam bangunan!
+            --    (Menggunakan HasSeenAncestor agar sub-part PalletPoint/Intact tidak pernah duplikat)
+            for _, inst in ipairs(mapFolder:GetDescendants()) do
+                if (inst:IsA("Model") or inst:IsA("BasePart")) and not seen[inst] and not HasSeenAncestor(inst) then
+                    local nl = string.lower(inst.Name or "")
+                    -- Skip sub-part dekorasi/hitbox kecil jika ada
+                    if nl == "generator" or string.find(nl, "generator", 1, true) or string.match(nl, "^gen%d+$") then
+                        AddObj(inst, "GEN")
+                    elseif nl == "pallet" or (string.find(nl, "pallet", 1, true) and not string.find(nl, "point", 1, true) and not string.find(nl, "hitbox", 1, true)) then
+                        AddObj(inst, "PALLET")
+                    elseif nl == "window" or string.find(nl, "window", 1, true) or string.find(nl, "vault", 1, true) then
+                        if not string.find(nl, "glass", 1, true) and not string.find(nl, "frame", 1, true) then
+                            AddObj(inst, "WINDOW")
+                        end
+                    elseif nl == "hook" or (string.find(nl, "hook", 1, true) and not string.find(nl, "point", 1, true)) then
+                        AddObj(inst, "HOOK")
+                    elseif nl == "gate" or string.find(nl, "exitgate", 1, true) or string.find(nl, "exit_gate", 1, true) or string.find(nl, "exit gate", 1, true) then
+                        AddObj(inst, "GATE")
                     end
                 end
             end
         end
 
-        -- Fallback generik jika nama map berubah di update mendatang
+        -- 3. Fallback generik jika nama map bukan "Map"
         if #VD.ESP.WorldObjects == 0 then
             for _, inst in ipairs(workspace:GetDescendants()) do
-                if (inst:IsA("Model") or inst:IsA("BasePart")) and not seen[inst] then
-                    if not (inst.Parent and seen[inst.Parent]) then
-                        local kind, part = ClassifyWorldObject(inst)
-                        if kind and part then
-                            seen[inst] = true
-                            table.insert(VD.ESP.WorldObjects, { inst = inst, kind = kind, part = part })
-                        end
+                if (inst:IsA("Model") or inst:IsA("BasePart")) and not seen[inst] and not HasSeenAncestor(inst) then
+                    local kind, part = ClassifyWorldObject(inst)
+                    if kind and part then
+                        seen[inst] = true
+                        table.insert(VD.ESP.WorldObjects, { inst = inst, kind = kind, part = part })
                     end
                 end
             end
@@ -987,39 +1045,64 @@ do
     end
 
     local function TriggerSkillCheckInput(playerGui, container)
-        -- 1. Kirim Spacebar (kb_skillcheck = Space di Violence District)
-        VD.SendKey(Enum.KeyCode.Space, 0.025)
+        local triggered = false
 
-        -- 2. Klik tombol Skill Check mobile di SkillCheckPromptGui.Check atau Survivor-mob.Controls
+        -- 1. Prioritas Mobile: klik tombol Skill Check di SkillCheckPromptGui atau Survivor-mob.Controls
         if playerGui then
-            local checkFrame = container
-                or (playerGui:FindFirstChild("SkillCheckPromptGui") and playerGui.SkillCheckPromptGui:FindFirstChild("Check"))
-            if checkFrame then
-                if (checkFrame:IsA("TextButton") or checkFrame:IsA("ImageButton")) and IsGuiActuallyVisible(checkFrame, playerGui) then
-                    VD.ClickButton(checkFrame)
-                    return
+            local scGui = playerGui:FindFirstChild("SkillCheckPromptGui") or playerGui:FindFirstChild("SkillCheckPromptGui-con")
+            local scopes = {}
+            if container then table.insert(scopes, container) end
+            if scGui and scGui ~= container then table.insert(scopes, scGui) end
+
+            for _, scope in ipairs(scopes) do
+                if (scope:IsA("TextButton") or scope:IsA("ImageButton")) and IsGuiActuallyVisible(scope, playerGui) then
+                    if VD.ClickButton(scope) then triggered = true break end
                 end
-                for _, obj in ipairs(checkFrame:GetDescendants()) do
+                for _, obj in ipairs(scope:GetDescendants()) do
                     if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and IsGuiActuallyVisible(obj, playerGui) then
-                        VD.ClickButton(obj)
-                        return
+                        if VD.ClickButton(obj) then triggered = true break end
                     end
                 end
+                if triggered then break end
             end
+
+            -- Cek tombol Skill Check di Survivor-mob.Controls (Mobile)
             local survMob = playerGui:FindFirstChild("Survivor-mob")
             local controls = survMob and survMob:FindFirstChild("Controls")
-            if controls then
+            if not triggered and controls then
                 for _, obj in ipairs(controls:GetDescendants()) do
                     if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and IsGuiActuallyVisible(obj, playerGui) then
                         local n = string.lower(obj.Name or "")
-                        if string.find(n, "skill", 1, true) or string.find(n, "check", 1, true) then
-                            VD.ClickButton(obj)
-                            return
+                        if string.find(n, "skill", 1, true) or string.find(n, "check", 1, true)
+                            or string.find(n, "space", 1, true) or string.find(n, "tap", 1, true) then
+                            if VD.ClickButton(obj) then triggered = true break end
                         end
                     end
                 end
             end
+
+            -- Fallback Mobile: tap tepat di tengah frame Check jika bukan GuiButton
+            if not triggered and container and container:IsA("GuiObject") and VirtualInputManager then
+                pcall(function()
+                    local guiSvc = game:GetService("GuiService")
+                    local inset = guiSvc and guiSvc:GetGuiInset() or Vector2.new(0, 36)
+                    local pos = container.AbsolutePosition
+                    local sz = container.AbsoluteSize
+                    if sz.X > 4 and sz.Y > 4 then
+                        local cx = pos.X + sz.X * 0.5 + inset.X
+                        local cy = pos.Y + sz.Y * 0.5 + inset.Y
+                        VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+                        task.wait(0.025)
+                        VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+                        triggered = true
+                    end
+                end)
+            end
         end
+
+        -- 2. Tetap kirim Spacebar sebagai backup (beberapa UI Mobile juga mendengar KeyCode.Space)
+        VD.SendKey(Enum.KeyCode.Space, 0.025)
+        return triggered
     end
 
     local function FindActiveSkillCheck(playerGui)
@@ -1156,34 +1239,50 @@ do
         end
 
         local function PickWhiteZoneInCheck(chk, needle, pg)
-            local bestNamed, bestWhite = nil, nil
-            local bestWhiteArea = 1e9
+            local bestGreat, bestGoal, bestSameSize = nil, nil, nil
+            local nSz = needle and needle.AbsoluteSize or Vector2.new(0, 0)
+            local bestSizeDiff = 1e9
+
             for _, d in ipairs(chk:GetDescendants()) do
                 if d ~= needle and d:IsA("GuiObject") and d.Visible and IsGuiActuallyVisible(d, pg) then
                     local cn = string.lower(d.Name or "")
-                    local col = GetElementColor(d)
+                    -- Abaikan background, tombol teks, atau teks prompt
+                    if string.find(cn, "bg", 1, true) or string.find(cn, "back", 1, true)
+                        or string.find(cn, "ring", 1, true) or string.find(cn, "circle", 1, true)
+                        or string.find(cn, "key", 1, true) or string.find(cn, "prompt", 1, true)
+                        or d:IsA("TextLabel") then
+                        continue
+                    end
+
+                    -- Prioritas 1: Elemen khusus Great / White / Perfect / Bonus
                     if string.find(cn, "great", 1, true) or string.find(cn, "white", 1, true)
                         or string.find(cn, "perfect", 1, true) or string.find(cn, "bonus", 1, true)
                         or string.find(cn, "gold", 1, true) then
-                        bestNamed = d
+                        bestGreat = d
                         break
                     end
-                    if col and IsWhiteGreatColor(col)
-                        and not string.find(cn, "bg", 1, true)
-                        and not string.find(cn, "back", 1, true)
-                        and not string.find(cn, "ring", 1, true)
-                        and not string.find(cn, "circle", 1, true)
-                        and not string.find(cn, "key", 1, true)
-                        and not d:IsA("TextLabel") then
-                        local area = d.AbsoluteSize.X * d.AbsoluteSize.Y
-                        if area > 4 and area < bestWhiteArea then
-                            bestWhiteArea = area
-                            bestWhite = d
+
+                    -- Prioritas 2: Elemen bernama Goal / Zone / Target / Success / Good (umum di SkillCheckPromptGui)
+                    if string.find(cn, "goal", 1, true) or string.find(cn, "zone", 1, true)
+                        or string.find(cn, "target", 1, true) or string.find(cn, "success", 1, true)
+                        or string.find(cn, "good", 1, true) or string.find(cn, "bar", 1, true) then
+                        bestGoal = d
+                    end
+
+                    -- Prioritas 3 (Circular): ImageLabel/Frame dengan ukuran mirip jarum (berputar di poros yang sama!)
+                    if (d:IsA("ImageLabel") or d:IsA("Frame")) and nSz.X > 20 and nSz.Y > 20 then
+                        local sz = d.AbsoluteSize
+                        if sz.X > 20 and sz.Y > 20 then
+                            local sizeDiff = math.abs(sz.X - nSz.X) + math.abs(sz.Y - nSz.Y)
+                            if sizeDiff < bestSizeDiff and sizeDiff <= math.max(nSz.X, nSz.Y) * 0.45 then
+                                bestSizeDiff = sizeDiff
+                                bestSameSize = d
+                            end
                         end
                     end
                 end
             end
-            return bestNamed or bestWhite
+            return bestGreat or bestGoal or bestSameSize
         end
 
         VD.Track(RunService.RenderStepped:Connect(function()
@@ -1245,7 +1344,8 @@ do
             local mode = VD.SkillCheck.Mode or "ROT"
             if mode == "ROT" then
                 local curRot = NormalizeDeg(needle.Rotation)
-                local zoneRot = NormalizeDeg(zone.Rotation)
+                local offsetDeg = tonumber(CONFIG.SKILLCHECK_OFFSET_DEG) or 0
+                local zoneRot = NormalizeDeg(zone.Rotation + offsetDeg)
                 if prevRot ~= nil then
                     local step = AngularDiffSigned(curRot, prevRot)
                     if math.abs(step) > 0.15 and math.abs(step) < 45 then
@@ -1262,7 +1362,7 @@ do
                     VD.SkillCheck.LastTriggerAt = now
                     VD.Stats.SkillChecksHit += 1
                     TriggerSkillCheckInput(pg, container)
-                    VD.SetStatus("Auto Skill Check (PUTIH) #" .. tostring(VD.Stats.SkillChecksHit), COLORS.ACCENT_TEXT)
+                    VD.SetStatus("Auto Skill Check #" .. tostring(VD.Stats.SkillChecksHit) .. " (" .. zone.Name .. ")", COLORS.ACCENT_TEXT)
                 end
             else
                 -- Mode Linear Bar (X): tembak saat tengah jarum masuk ke kotak zona PUTIH
@@ -1352,7 +1452,7 @@ do
         if VD.GetEffectiveRole() == "MYERS" then return end
         local char, hum, root = VD.GetLocalRoot()
         if not char or not hum or not root then return end
-        local vaultItem = FindNearestVaultObject(root, 10.5)
+        local vaultItem = FindNearestVaultObject(root, 12.0)
         if not vaultItem or not vaultItem.part then return end
 
         pcall(function()
@@ -1361,8 +1461,21 @@ do
             if dir.Magnitude > 0.5 then
                 root.CFrame = CFrame.lookAt(root.Position, targetPos)
             end
-            if not UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
-                VD.SendKey(Enum.KeyCode.LeftShift, 0.14)
+            -- Mobile Sprint: aktifkan tombol Sprint/Run di Survivor-mob.Controls jika tersedia
+            local lp = Players.LocalPlayer
+            local pg = lp and lp:FindFirstChild("PlayerGui")
+            local sm = pg and pg:FindFirstChild("Survivor-mob")
+            local ctrl = sm and sm:FindFirstChild("Controls")
+            if ctrl then
+                for _, d in ipairs(ctrl:GetDescendants()) do
+                    if d:IsA("GuiButton") and IsGuiActuallyVisible(d, pg) then
+                        local dn = string.lower(d.Name or "")
+                        if string.find(dn, "sprint", 1, true) or string.find(dn, "run", 1, true) then
+                            VD.SafeFireSignal(d.MouseButton1Down)
+                            break
+                        end
+                    end
+                end
             end
         end)
     end
@@ -1380,7 +1493,7 @@ do
                 end
             end))
 
-            -- Hook tombol "action" Mobile di Survivor-mob.Controls agar Anti-Slow Vault jalan di HP!
+            -- Hook tombol Action / Vault / Interact Mobile di Survivor-mob.Controls agar Anti-Slow Vault jalan di HP!
             task.spawn(function()
                 local hookedAction = setmetatable({}, { __mode = "k" })
                 while not VD.Destroyed do
@@ -1388,24 +1501,23 @@ do
                     local sm = pg and pg:FindFirstChild("Survivor-mob")
                     local ctrl = sm and sm:FindFirstChild("Controls")
                     if ctrl then
-                        local act = ctrl:FindFirstChild("action", true)
-                        local actBtn = act and ((act:IsA("GuiButton") and act) or act:FindFirstChildWhichIsA("GuiButton", true))
-                        if actBtn and not hookedAction[actBtn] then
-                            hookedAction[actBtn] = true
-                            VD.Track(actBtn.MouseButton1Down:Connect(AssistFastVaultAlignment))
+                        for _, obj in ipairs(ctrl:GetDescendants()) do
+                            if obj:IsA("GuiButton") and not hookedAction[obj] then
+                                local on = string.lower(obj.Name or "")
+                                local pn = obj.Parent and string.lower(obj.Parent.Name or "") or ""
+                                if string.find(on, "action", 1, true) or string.find(pn, "action", 1, true)
+                                    or string.find(on, "vault", 1, true) or string.find(pn, "vault", 1, true)
+                                    or string.find(on, "interact", 1, true) or string.find(pn, "interact", 1, true) then
+                                    hookedAction[obj] = true
+                                    VD.Track(obj.MouseButton1Down:Connect(AssistFastVaultAlignment))
+                                end
+                            end
                         end
                     end
-                    task.wait(2.5)
+                    task.wait(2.0)
                 end
             end)
         end
-
-        -- PC: Space / E dekat Jendela atau Pallet
-        VD.Track(UserInputService.InputBegan:Connect(function(input)
-            if input.KeyCode == Enum.KeyCode.Space or input.KeyCode == Enum.KeyCode.E then
-                AssistFastVaultAlignment()
-            end
-        end))
     end
 
     -- =========================================================================
@@ -1645,32 +1757,86 @@ do
                 end
             end
 
-            -- B. Killer (Khusus Myers): Auto-Stalk Assist & No-Blind
+            -- B. Killer (Khusus Myers): Auto-Stalk Assist (Mobile + Fallback) & No-Blind
             if role == "MYERS" then
-                if CONFIG.MYERS_AUTO_STALK and VirtualInputManager then
+                local lp = Players.LocalPlayer
+                local pg = lp and lp:FindFirstChild("PlayerGui")
+
+                if CONFIG.MYERS_AUTO_STALK then
                     local shouldStalk = (VD.Myers.VisibleSurvivors > 0 and VD.Myers.NearestStalkDist <= 65)
+                    -- Cari tombol Stalk / Power / Ability di GUI Mobile Killer (mis. Killer-mob.Controls)
+                    local stalkBtn = nil
+                    if pg then
+                        for _, g in ipairs(pg:GetChildren()) do
+                            if g:IsA("ScreenGui") and g.Enabled and g.Name ~= GUI_NAME then
+                                local gn = string.lower(g.Name or "")
+                                if string.find(gn, "killer", 1, true) or string.find(gn, "mob", 1, true) or string.find(gn, "stalk", 1, true) then
+                                    local ctrl = g:FindFirstChild("Controls") or g
+                                    for _, d in ipairs(ctrl:GetDescendants()) do
+                                        if d:IsA("GuiButton") and IsGuiActuallyVisible(d, pg) then
+                                            local dn = string.lower(d.Name or "")
+                                            local pn = d.Parent and string.lower(d.Parent.Name or "") or ""
+                                            if string.find(dn, "stalk", 1, true) or string.find(pn, "stalk", 1, true)
+                                                or string.find(dn, "power", 1, true) or string.find(pn, "power", 1, true)
+                                                or string.find(dn, "ability", 1, true) or string.find(pn, "ability", 1, true)
+                                                or string.find(dn, "secondary", 1, true) then
+                                                stalkBtn = d
+                                                break
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                            if stalkBtn then break end
+                        end
+                    end
+
                     if shouldStalk and not VD.Myers.StalkingNow then
                         VD.Myers.StalkingNow = true
-                        pcall(function()
-                            VirtualInputManager:SendMouseButtonEvent(0, 0, 1, true, game, 1)
-                        end)
+                        if stalkBtn then
+                            VD.SafeFireSignal(stalkBtn.MouseButton1Down)
+                        elseif VirtualInputManager then
+                            pcall(function() VirtualInputManager:SendMouseButtonEvent(0, 0, 1, true, game, 1) end)
+                        end
                     elseif not shouldStalk and VD.Myers.StalkingNow then
                         VD.Myers.StalkingNow = false
-                        pcall(function()
-                            VirtualInputManager:SendMouseButtonEvent(0, 0, 1, false, game, 1)
-                        end)
+                        if stalkBtn then
+                            VD.SafeFireSignal(stalkBtn.MouseButton1Up)
+                        elseif VirtualInputManager then
+                            pcall(function() VirtualInputManager:SendMouseButtonEvent(0, 0, 1, false, game, 1) end)
+                        end
                     end
-                elseif VD.Myers.StalkingNow and VirtualInputManager then
+                elseif VD.Myers.StalkingNow then
                     VD.Myers.StalkingNow = false
-                    pcall(function()
-                        VirtualInputManager:SendMouseButtonEvent(0, 0, 1, false, game, 1)
-                    end)
+                    if VirtualInputManager then
+                        pcall(function() VirtualInputManager:SendMouseButtonEvent(0, 0, 1, false, game, 1) end)
+                    end
                 end
 
                 if CONFIG.MYERS_NO_BLIND then
                     for _, eff in ipairs(Lighting:GetChildren()) do
                         if eff:IsA("ColorCorrectionEffect") and eff.Brightness > 0.65 then
                             pcall(function() eff.Brightness = 0.15 end)
+                        elseif eff:IsA("BloomEffect") and eff.Intensity > 1.5 then
+                            pcall(function() eff.Intensity = 0.2 end)
+                        end
+                    end
+                    -- Redam overlay flash putih di PlayerGui (sering dipakai senter di Mobile)
+                    if pg then
+                        for _, g in ipairs(pg:GetChildren()) do
+                            if g:IsA("ScreenGui") and g.Enabled and g.Name ~= GUI_NAME then
+                                local gn = string.lower(g.Name or "")
+                                if string.find(gn, "effect", 1, true) or string.find(gn, "flash", 1, true) or string.find(gn, "blind", 1, true) then
+                                    for _, d in ipairs(g:GetDescendants()) do
+                                        if (d:IsA("Frame") or d:IsA("ImageLabel")) and d.Visible then
+                                            local dn = string.lower(d.Name or "")
+                                            if string.find(dn, "flash", 1, true) or string.find(dn, "blind", 1, true) or string.find(dn, "white", 1, true) then
+                                                pcall(function() d.Visible = false end)
+                                            end
+                                        end
+                                    end
+                                end
+                            end
                         end
                     end
                 end
@@ -1744,13 +1910,12 @@ do
             end
         end
 
-        -- 4. Detail SkillCheckPromptGui.Check & Survivor-mob.Controls (untuk kalibrasi zona putih & tombol mobile)
-        local pg = lp and lp:FindFirstChild("PlayerGui")
+        -- 4. Detail SkillCheckPromptGui.Check & semua GUI *-mob Controls
         if pg then
-            local scGui = pg:FindFirstChild("SkillCheckPromptGui")
-            local chk = scGui and scGui:FindFirstChild("Check")
+            local scGui = pg:FindFirstChild("SkillCheckPromptGui") or pg:FindFirstChild("SkillCheckPromptGui-con")
+            local chk = scGui and (scGui:FindFirstChild("Check") or scGui)
             if chk then
-                table.insert(lines, "\n[SkillCheckPromptGui.Check]")
+                table.insert(lines, "\n[SkillCheckPromptGui]")
                 for _, d in ipairs(chk:GetDescendants()) do
                     if d:IsA("GuiObject") then
                         local col = GetElementColor(d)
@@ -1760,14 +1925,26 @@ do
                     end
                 end
             end
-            local sm = pg:FindFirstChild("Survivor-mob")
-            local ctrl = sm and sm:FindFirstChild("Controls")
-            if ctrl then
-                table.insert(lines, "\n[Survivor-mob.Controls]")
-                for _, d in ipairs(ctrl:GetChildren()) do
-                    table.insert(lines, string.format("- %s (%s) Vis=%s", d.Name, d.ClassName, tostring(d:IsA("GuiObject") and d.Visible or true)))
+            for _, g in ipairs(pg:GetChildren()) do
+                if g:IsA("ScreenGui") and string.find(string.lower(g.Name or ""), "mob", 1, true) then
+                    local ctrl = g:FindFirstChild("Controls") or g
+                    table.insert(lines, "\n[" .. g.Name .. "]")
+                    for _, d in ipairs(ctrl:GetChildren()) do
+                        table.insert(lines, string.format("- %s (%s) Vis=%s", d.Name, d.ClassName, tostring(d:IsA("GuiObject") and d.Visible or true)))
+                    end
                 end
             end
+        end
+
+        -- 5. Struktur anak langsung Workspace.Map (untuk cek folder Gen/Window/Hook/Gate)
+        local mapF = workspace:FindFirstChild("Map") or workspace:FindFirstChild("map")
+        if mapF then
+            local mNames = {}
+            for _, ch in ipairs(mapF:GetChildren()) do
+                table.insert(mNames, ch.Name .. "(" .. ch.ClassName .. ")")
+                if #mNames >= 25 then break end
+            end
+            table.insert(lines, "\n[Workspace.Map]: " .. table.concat(mNames, ", "))
         end
 
         local report = table.concat(lines, "\n")
@@ -1850,7 +2027,7 @@ do
     titleLbl.Position = UDim2.new(0, 20, 0, 0)
     titleLbl.BackgroundTransparency = 1
     titleLbl.Font = Enum.Font.GothamBold
-    titleLbl.Text = "Violence District Pro"
+    titleLbl.Text = "Violence District Pro • Mobile"
     titleLbl.TextColor3 = COLORS.TEXT_PRIMARY
     titleLbl.TextSize = 10
     titleLbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -2119,37 +2296,43 @@ do
         return tostring(CONFIG.SKILLCHECK_LEAD_DEG) .. " deg", nil
     end)
 
-    AddRow("SURV", 4, "Anti-Slow Vault (Jendela/Pallet)", function()
+    AddRow("SURV", 4, "Offset Sudut Zona Putih", function()
+        CONFIG.SKILLCHECK_OFFSET_DEG = CycleChoice(CONFIG.SKILLCHECK_OFFSET_DEG or 0, { 0, 15, 30, 45, 90, 104, 120, -15, -30 })
+    end, function()
+        return tostring(CONFIG.SKILLCHECK_OFFSET_DEG or 0) .. " deg", nil
+    end)
+
+    AddRow("SURV", 5, "Anti-Slow Vault (Jendela/Pallet)", function()
         CONFIG.ANTI_SLOW_VAULT = not CONFIG.ANTI_SLOW_VAULT
     end, function()
         return CONFIG.ANTI_SLOW_VAULT and "AKTIF" or "MATI", CONFIG.ANTI_SLOW_VAULT
     end)
 
-    AddRow("SURV", 5, "Kecepatan Animasi Vault", function()
+    AddRow("SURV", 6, "Kecepatan Animasi Vault", function()
         CONFIG.VAULT_SPEED_MULT = CycleChoice(CONFIG.VAULT_SPEED_MULT, { 1.25, 1.38, 1.55, 1.70 })
     end, function()
         return tostring(CONFIG.VAULT_SPEED_MULT) .. "x", nil
     end)
 
-    AddRow("SURV", 6, "Auto Parry Dagger (Saat Dipukul)", function()
+    AddRow("SURV", 7, "Auto Parry Dagger (Saat Dipukul)", function()
         CONFIG.AUTO_PARRY_DAGGER = not CONFIG.AUTO_PARRY_DAGGER
     end, function()
         return CONFIG.AUTO_PARRY_DAGGER and "AKTIF" or "MATI", CONFIG.AUTO_PARRY_DAGGER
     end)
 
-    AddRow("SURV", 7, "Jarak Deteksi Ayunan Killer", function()
+    AddRow("SURV", 8, "Jarak Deteksi Ayunan Killer", function()
         CONFIG.PARRY_RANGE = CycleChoice(CONFIG.PARRY_RANGE, { 13.0, 15.5, 18.0 })
     end, function()
         return tostring(CONFIG.PARRY_RANGE) .. " stud", nil
     end)
 
-    AddRow("SURV", 8, "Auto-Equip Dagger dari Tas", function()
+    AddRow("SURV", 9, "Auto-Equip Dagger dari Tas", function()
         CONFIG.PARRY_AUTO_EQUIP = not CONFIG.PARRY_AUTO_EQUIP
     end, function()
         return CONFIG.PARRY_AUTO_EQUIP and "AKTIF" or "MATI", CONFIG.PARRY_AUTO_EQUIP
     end)
 
-    AddActionButton("SURV", 9, "TEST PARRY DAGGER (Cek Tombol Item)", COLORS.WARN_BG, COLORS.WARN_TEXT, function()
+    AddActionButton("SURV", 10, "TEST PARRY DAGGER (Cek Tombol Item)", COLORS.WARN_BG, COLORS.WARN_TEXT, function()
         if VD.Actions.TestParryDagger then
             VD.Actions.TestParryDagger()
         end
@@ -2256,6 +2439,12 @@ do
         CONFIG.ESP_MAX_DIST = CycleChoice(CONFIG.ESP_MAX_DIST, { 160, 260, 400 })
     end, function()
         return tostring(CONFIG.ESP_MAX_DIST) .. "m", nil
+    end)
+
+    AddActionButton("ESP", 11, "REFRESH SCAN ESP MAP", COLORS.CYAN_BG, COLORS.CYAN, function()
+        VD.ESP.LastWorldScan = 0
+        VD.ESP.ClearAll()
+        VD.SetStatus("ESP di-refresh (" .. tostring(#VD.ESP.WorldObjects) .. " objek map)", COLORS.CYAN)
     end)
 
     -- // 6H. FLOATING BUBBLE, UI SCALE & SIMPAN POSISI //
